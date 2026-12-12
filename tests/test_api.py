@@ -158,6 +158,25 @@ async def test_pagination(api):
     assert len(page2) == 2
 
 
+async def test_box_status_filter_and_recent_orders(api):
+    await create_box(api, symbol="A1")
+    await create_box(api, symbol="A2")
+    await create_box(api, symbol="P1", box_status="PENDING")
+    counts = (await api.get("/boxes/getCounts")).json()
+    assert counts == {"todas": 3, "APPROVED": 2, "PENDING": 1, "OBSOLETE": 0}
+    pending = (await api.get("/boxes/getFilteredBoxes", params={"status": "PENDING"})).json()
+    assert [b["symbol"] for b in pending] == ["P1"]
+    assert (await api.get("/boxes/getPages", params={"status": "OBSOLETE"})).json() == 0
+    assert (await api.get("/boxes/getCounts", params={"query": "A"})).json()["APPROVED"] == 2
+
+    await create_box(api)
+    await create_purchase(api, "R1")
+    await create_purchase(api, "R2")
+    recent = (await api.get("/purchases/recentBySymbol", params={"symbol": "DEG CE-10", "limit": 1})).json()
+    assert len(recent) == 1 and recent[0]["arapack_lot"] in {"R1", "R2"}
+    assert (await api.get("/purchases/recentBySymbol", params={"symbol": "A1"})).json() == []
+
+
 # -------------------------------------------------------------------- pedidos
 
 async def test_purchase_rules(api):

@@ -1,20 +1,25 @@
 """Consultas de cajas."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from beanie import PydanticObjectId
 
-from models.box import Box
+from models.box import Box, BoxStatus
 from utils.query import ITEMS_PER_PAGE, offset_for, text_search
 
 SEARCH_FIELDS = ("symbol", "liner", "flute", "client", "status", "type")
 
 
-def _filter(query: str) -> dict:
+BOX_STATUSES: tuple = ("APPROVED", "PENDING", "OBSOLETE")
+
+
+def _filter(query: str, status: Optional[BoxStatus] = None) -> dict:
     filters = text_search(query, SEARCH_FIELDS)
     if query.strip().isdigit():
         # El ECT es numérico: se busca por igualdad en lugar de regex.
         filters.setdefault("$or", []).append({"ect": int(query.strip())})
+    if status:
+        filters = {"$and": [filters, {"status": status}]} if filters else {"status": status}
     return filters
 
 
@@ -42,9 +47,9 @@ class BoxRepository:
         return await box.insert()
 
     @staticmethod
-    async def get_filtered(query: str, page: int) -> List[Box]:
+    async def get_filtered(query: str, page: int, status: Optional[BoxStatus] = None) -> List[Box]:
         return (
-            await Box.find(_filter(query))
+            await Box.find(_filter(query, status))
             .sort("symbol")
             .skip(offset_for(page))
             .limit(ITEMS_PER_PAGE)
@@ -52,8 +57,16 @@ class BoxRepository:
         )
 
     @staticmethod
-    async def count(query: str) -> int:
-        return await Box.find(_filter(query)).count()
+    async def count(query: str, status: Optional[BoxStatus] = None) -> int:
+        return await Box.find(_filter(query, status)).count()
+
+    @staticmethod
+    async def counts(query: str) -> Dict[str, int]:
+        """Cuántas cajas hay por estado (y en total) para la búsqueda."""
+        result = {"todas": await BoxRepository.count(query)}
+        for status in BOX_STATUSES:
+            result[status] = await BoxRepository.count(query, status)
+        return result
 
     @staticmethod
     async def get_all_symbols() -> List[str]:

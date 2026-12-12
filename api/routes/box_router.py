@@ -1,6 +1,6 @@
 """Rutas de cajas."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
@@ -56,13 +56,26 @@ async def get_box_by_symbol(symbol: str):
 
 
 @router.get("/getFilteredBoxes", response_model=List[Box])
-async def get_filtered_boxes(query: str = Query("", max_length=100), page: int = Query(1, ge=1)):
-    return await BoxService.get_filtered_boxes(query, page)
+async def get_filtered_boxes(
+    query: str = Query("", max_length=100),
+    page: int = Query(1, ge=1),
+    box_status: Optional[BoxStatus] = Query(None, alias="status"),
+):
+    return await BoxService.get_filtered_boxes(query, page, box_status)
 
 
 @router.get("/getPages", response_model=int)
-async def get_pages(query: str = Query("", max_length=100)):
-    return await BoxService.get_pages(query)
+async def get_pages(
+    query: str = Query("", max_length=100),
+    box_status: Optional[BoxStatus] = Query(None, alias="status"),
+):
+    return await BoxService.get_pages(query, box_status)
+
+
+@router.get("/getCounts", response_model=Dict[str, int])
+async def get_counts(query: str = Query("", max_length=100)):
+    """Cajas por estado (APPROVED, PENDING, OBSOLETE) y en total (todas)."""
+    return await BoxService.get_counts(query)
 
 
 @router.get("/getSymbols", response_model=List[str])

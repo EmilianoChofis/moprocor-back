@@ -81,6 +81,10 @@ class PurchaseService:
         return str(max(lots) + 1)
 
     @staticmethod
+    async def recent_by_symbol(symbol: str, limit: int = 3) -> List[Purchase]:
+        return await PurchaseRepository.recent_by_symbol(symbol, limit)
+
+    @staticmethod
     async def order_defaults(symbol: str) -> dict:
         """Lo que se sugiere al capturar una orden de esta caja: su última orden y el siguiente lote."""
         last = await PurchaseRepository.last_by_symbol(symbol) if symbol else None

@@ -1,6 +1,6 @@
 """Lógica de negocio de cajas."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from beanie import PydanticObjectId
 from fastapi import HTTPException, UploadFile
@@ -44,12 +44,18 @@ class BoxService:
             ) from None
 
     @staticmethod
-    async def get_filtered_boxes(query: str, page: int) -> List[Box]:
-        return await BoxRepository.get_filtered(query, page)
+    async def get_filtered_boxes(
+        query: str, page: int, status: Optional[BoxStatus] = None
+    ) -> List[Box]:
+        return await BoxRepository.get_filtered(query, page, status)
 
     @staticmethod
-    async def get_pages(query: str) -> int:
-        return total_pages(await BoxRepository.count(query))
+    async def get_pages(query: str, status: Optional[BoxStatus] = None) -> int:
+        return total_pages(await BoxRepository.count(query, status))
+
+    @staticmethod
+    async def get_counts(query: str) -> Dict[str, int]:
+        return await BoxRepository.counts(query)
 
     @staticmethod
     async def get_all_symbols() -> List[str]:

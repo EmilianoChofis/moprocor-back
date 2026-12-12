@@ -59,6 +59,22 @@ async def get_filtered_purchases(
     return await PurchaseService.get_filtered_purchases(query, page, view)
 
 
+class RecentOrder(BaseModel):
+    order_number: str
+    arapack_lot: str
+    receipt_date: Optional[datetime] = None
+    quantity: int
+    status: PurchaseStatus
+
+
+@router.get("/recentBySymbol", response_model=List[RecentOrder])
+async def recent_by_symbol(
+    symbol: str = Query(..., min_length=1, max_length=120), limit: int = Query(3, ge=1, le=20)
+):
+    """Las últimas órdenes de una caja, de la más reciente a la más antigua."""
+    return await PurchaseService.recent_by_symbol(symbol, limit)
+
+
 @router.get("/orderDefaults", response_model=OrderDefaults)
 async def order_defaults(symbol: str = Query("", max_length=120)):
     """Sugerencias para capturar una orden: siguiente lote y la última orden de la caja."""

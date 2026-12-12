@@ -82,6 +82,13 @@ class PurchaseRepository:
         ).sort("-receipt_date", "-created_at").first_or_none()
 
     @staticmethod
+    async def recent_by_symbol(symbol: str, limit: int) -> List[Purchase]:
+        """Las órdenes más recientes de una caja (incluye canceladas)."""
+        return await Purchase.find({"symbol": symbol}).sort(
+            "-receipt_date", "-created_at"
+        ).limit(limit).to_list()
+
+    @staticmethod
     async def numeric_lots() -> List[int]:
         """Lotes que son solo dígitos (p. ej. 26014), como números."""
         docs = await Purchase.get_motor_collection().find(
