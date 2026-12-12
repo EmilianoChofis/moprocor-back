@@ -4,7 +4,7 @@ import re
 from typing import Iterable
 
 MAX_QUERY_LENGTH = 100
-ITEMS_PER_PAGE = 15
+ITEMS_PER_PAGE = 10
 
 
 def text_search(query: str, fields: Iterable[str]) -> dict:

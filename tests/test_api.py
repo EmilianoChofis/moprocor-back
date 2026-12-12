@@ -150,7 +150,8 @@ async def test_sheet_update_rejects_unknown_fields_and_boxes(api):
 
 
 async def test_pagination(api):
-    for i in range(17):
+    from utils.query import ITEMS_PER_PAGE
+    for i in range(ITEMS_PER_PAGE + 2):
         await create_box(api, symbol=f"BOX {i:02d}")
     assert (await api.get("/boxes/getPages")).json() == 2
     page2 = (await api.get("/boxes/getFilteredBoxes", params={"page": 2})).json()
