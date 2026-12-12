@@ -232,6 +232,24 @@ async def test_purchase_views_and_counts(api):
                           params={"view": "otra"})).status_code == 422
 
 
+async def test_order_defaults(api):
+    empty = (await api.get("/purchases/orderDefaults", params={"symbol": "DEG CE-10"})).json()
+    assert empty == {"next_lot": None, "last_order": None}
+
+    await create_box(api)
+    yy = f"{datetime.now().year % 100:02d}"
+    await create_purchase(api, f"{yy}014", quantity=1000)
+    await create_purchase(api, f"{yy}009", quantity=2500)
+    await create_purchase(api, "ESPECIAL-1", quantity=300)
+
+    defaults = (await api.get("/purchases/orderDefaults", params={"symbol": "DEG CE-10"})).json()
+    assert defaults["next_lot"] == f"{yy}015"
+    assert defaults["last_order"]["unit_cost"] == 5.0
+    assert defaults["last_order"]["arapack_lot"] in {f"{yy}014", f"{yy}009", "ESPECIAL-1"}
+    none = (await api.get("/purchases/orderDefaults", params={"symbol": "OTRA"})).json()
+    assert none["last_order"] is None and none["next_lot"] == f"{yy}015"
+
+
 # ------------------------------------------------------------------- programa
 
 def next_week():

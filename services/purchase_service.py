@@ -62,6 +62,44 @@ class PurchaseService:
         return await PurchaseRepository.counts(query)
 
     @staticmethod
+    async def next_lot(now: Optional[datetime] = None) -> Optional[str]:
+        """Siguiente lote sugerido: el mayor lote numérico + 1.
+
+        Si hay lotes que empiezan con los dos dígitos del año actual (26xxx en 2026),
+        se sigue esa serie; así, en enero arranca la serie del año nuevo (27001).
+        """
+        lots = await PurchaseRepository.numeric_lots()
+        if not lots:
+            return None
+        yy = f"{(now or datetime.now()).year % 100:02d}"
+        this_year = [lot for lot in lots if str(lot).startswith(yy) and len(str(lot)) >= 4]
+        if this_year:
+            return str(max(this_year) + 1)
+        width = max(len(str(lot)) for lot in lots)
+        if width >= 4 and all(len(str(lot)) == width for lot in lots):
+            return f"{yy}{1:0{width - 2}d}"
+        return str(max(lots) + 1)
+
+    @staticmethod
+    async def order_defaults(symbol: str) -> dict:
+        """Lo que se sugiere al capturar una orden de esta caja: su última orden y el siguiente lote."""
+        last = await PurchaseRepository.last_by_symbol(symbol) if symbol else None
+        return {
+            "next_lot": await PurchaseService.next_lot(),
+            "last_order": (
+                {
+                    "order_number": last.order_number,
+                    "arapack_lot": last.arapack_lot,
+                    "receipt_date": last.receipt_date,
+                    "quantity": last.quantity,
+                    "unit_cost": last.unit_cost,
+                }
+                if last
+                else None
+            ),
+        }
+
+    @staticmethod
     async def create_purchase(data: PurchaseCreate) -> Purchase:
         if await PurchaseRepository.get_by_arapack_lot(data.arapack_lot):
             raise HTTPException(

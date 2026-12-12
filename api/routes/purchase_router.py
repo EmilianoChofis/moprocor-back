@@ -19,6 +19,19 @@ class UpdateDeliveryInfo(BaseModel):
     new_quantity: Optional[int] = Field(default=None, gt=0)
 
 
+class LastOrder(BaseModel):
+    order_number: str
+    arapack_lot: str
+    receipt_date: Optional[datetime] = None
+    quantity: int
+    unit_cost: float
+
+
+class OrderDefaults(BaseModel):
+    next_lot: Optional[str] = None
+    last_order: Optional[LastOrder] = None
+
+
 class Backorder(BaseModel):
     arapack_lot: str
     estimated_delivery_date: Optional[datetime] = None
@@ -44,6 +57,12 @@ async def get_filtered_purchases(
     view: PurchaseView = "todas",
 ):
     return await PurchaseService.get_filtered_purchases(query, page, view)
+
+
+@router.get("/orderDefaults", response_model=OrderDefaults)
+async def order_defaults(symbol: str = Query("", max_length=120)):
+    """Sugerencias para capturar una orden: siguiente lote y la última orden de la caja."""
+    return await PurchaseService.order_defaults(symbol)
 
 
 @router.get("/getFilterPurchasesByStatus", response_model=List[Purchase])

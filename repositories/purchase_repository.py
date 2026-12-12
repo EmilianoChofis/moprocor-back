@@ -75,6 +75,21 @@ class PurchaseRepository:
         return {view: await PurchaseRepository.count(query, view, now) for view in PURCHASE_VIEWS}
 
     @staticmethod
+    async def last_by_symbol(symbol: str) -> Optional[Purchase]:
+        """La orden más reciente (no cancelada) de una caja."""
+        return await Purchase.find(
+            {"symbol": symbol, "status": {"$ne": "CANCELADO"}}
+        ).sort("-receipt_date", "-created_at").first_or_none()
+
+    @staticmethod
+    async def numeric_lots() -> List[int]:
+        """Lotes que son solo dígitos (p. ej. 26014), como números."""
+        docs = await Purchase.get_motor_collection().find(
+            {"arapack_lot": {"$regex": r"^\d{1,12}$"}}, {"arapack_lot": 1, "_id": 0}
+        ).to_list(None)
+        return [int(d["arapack_lot"]) for d in docs]
+
+    @staticmethod
     async def get_null_delivery_dates() -> List[Purchase]:
         return await Purchase.find({"estimated_delivery_date": None}).to_list()
 
