@@ -1,13 +1,14 @@
 """Rutas de pedidos."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, Field
 
 from api.deps import CanEdit
 from models.purchase import DeliveryDate, Purchase, PurchaseCreate, PurchaseStatus
+from repositories.purchase_repository import PurchaseView
 from services.purchase_service import PurchaseService
 
 router = APIRouter()
@@ -38,9 +39,11 @@ async def get_purchase_by_lot(arapack_lot: str = Query(min_length=1, max_length=
 
 @router.get("/getFilteredPurchases", response_model=List[Purchase])
 async def get_filtered_purchases(
-    query: str = Query("", max_length=100), page: int = Query(1, ge=1)
+    query: str = Query("", max_length=100),
+    page: int = Query(1, ge=1),
+    view: PurchaseView = "todas",
 ):
-    return await PurchaseService.get_filtered_purchases(query, page)
+    return await PurchaseService.get_filtered_purchases(query, page, view)
 
 
 @router.get("/getFilterPurchasesByStatus", response_model=List[Purchase])
@@ -50,8 +53,14 @@ async def get_pending_production():
 
 
 @router.get("/getPages", response_model=int)
-async def get_pages(query: str = Query("", max_length=100)):
-    return await PurchaseService.get_pages(query)
+async def get_pages(query: str = Query("", max_length=100), view: PurchaseView = "todas"):
+    return await PurchaseService.get_pages(query, view)
+
+
+@router.get("/getCounts", response_model=Dict[str, int])
+async def get_counts(query: str = Query("", max_length=100)):
+    """Cuántas órdenes hay en cada vista de la lista (activas, retrasadas, …)."""
+    return await PurchaseService.get_counts(query)
 
 
 @router.post(

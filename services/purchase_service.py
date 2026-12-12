@@ -1,7 +1,7 @@
 """Lógica de negocio de pedidos (órdenes de compra)."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
@@ -46,16 +46,20 @@ class PurchaseService:
         return purchase
 
     @staticmethod
-    async def get_filtered_purchases(query: str, page: int) -> List[Purchase]:
-        return await PurchaseRepository.get_filtered(query, page)
+    async def get_filtered_purchases(query: str, page: int, view: str = "todas") -> List[Purchase]:
+        return await PurchaseRepository.get_filtered(query, page, view)
 
     @staticmethod
     async def get_pending_production() -> List[Purchase]:
         return await PurchaseRepository.get_pending_production()
 
     @staticmethod
-    async def get_pages(query: str) -> int:
-        return total_pages(await PurchaseRepository.count(query))
+    async def get_pages(query: str, view: str = "todas") -> int:
+        return total_pages(await PurchaseRepository.count(query, view))
+
+    @staticmethod
+    async def get_counts(query: str) -> Dict[str, int]:
+        return await PurchaseRepository.counts(query)
 
     @staticmethod
     async def create_purchase(data: PurchaseCreate) -> Purchase:

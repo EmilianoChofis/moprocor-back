@@ -24,6 +24,7 @@ from fastapi import HTTPException
 from config.settings import settings
 from models.box import Box
 from models.program_planning import (
+    OrderRun,
     ProcessedBox,
     ProductionRun,
     ProgramPlanning,
@@ -212,6 +213,50 @@ class ProgramPlanningService:
             **program.model_dump(exclude={"id", "revision_id"}),
             production_runs=await ProgramPlanningService._runs(program.id),
         )
+
+    @staticmethod
+    async def runs_for_order(arapack_lot: str) -> List[OrderRun]:
+        """Corridas (de cualquier semana) que incluyen el pedido, en orden de horario.
+
+        El número de corrida es su posición en el programa de su semana, igual que en la pantalla.
+        """
+        runs = await ProductionRun.find({"processed_boxes.arapack_lot": arapack_lot}).sort(
+            "start_time"
+        ).to_list()
+        if not runs:
+            return []
+        program_ids = list({run.program_id for run in runs})
+        programs = {
+            p.id: p for p in await ProgramPlanning.find({"_id": {"$in": program_ids}}).to_list()
+        }
+        numbers: Dict[PydanticObjectId, Dict[str, int]] = {}
+        for program_id in program_ids:
+            order: Dict[str, int] = {}
+            for run in await ProgramPlanningService._runs(program_id):
+                order.setdefault(run.run_key, len(order) + 1)
+            numbers[program_id] = order
+        result = []
+        for run in runs:
+            program = programs.get(run.program_id)
+            if program is None:
+                continue
+            quantity = sum(b.quantity for b in run.processed_boxes if b.arapack_lot == arapack_lot)
+            result.append(
+                OrderRun(
+                    year=program.year,
+                    week=program.week,
+                    program_status=program.status,
+                    run_number=numbers[run.program_id].get(run.run_key, 0),
+                    scheduled_date=run.scheduled_date,
+                    start_time=run.start_time,
+                    end_time=run.end_time,
+                    segment_index=run.segment_index,
+                    segment_count=run.segment_count,
+                    status=run.status,
+                    quantity=quantity,
+                )
+            )
+        return result
 
     # ----------------------------------------------------------- generación
 

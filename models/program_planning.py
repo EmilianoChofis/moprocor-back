@@ -131,3 +131,19 @@ class ProgramView(BaseModel):
     elsewhere: List[ScheduledElsewhere] = Field(default_factory=list)
     summary: ProgramSummary = Field(default_factory=ProgramSummary)
     production_runs: List[ProductionRun] = Field(default_factory=list)
+
+
+class OrderRun(BaseModel):
+    """Dónde aparece un pedido en los programas: una fila por segmento de corrida."""
+
+    year: int
+    week: int
+    program_status: ProgramStatus
+    run_number: int
+    scheduled_date: date
+    start_time: datetime
+    end_time: datetime
+    segment_index: int
+    segment_count: int
+    status: RunStatus
+    quantity: int

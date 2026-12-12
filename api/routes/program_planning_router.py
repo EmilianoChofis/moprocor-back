@@ -7,7 +7,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
 from api.deps import CanEdit
-from models.program_planning import ProductionRun, ProgramView, RunStatus
+from models.program_planning import OrderRun, ProductionRun, ProgramView, RunStatus
 from services.program_planning_service import ProgramPlanningService
 
 router = APIRouter()
@@ -27,6 +27,12 @@ class RunStatusRequest(BaseModel):
 @router.get("/week", response_model=ProgramView)
 async def get_week(year: int = YEAR, week: int = WEEK):
     return await ProgramPlanningService.get_program(year, week)
+
+
+@router.get("/order-runs", response_model=List[OrderRun])
+async def order_runs(arapack_lot: str = Query(min_length=1, max_length=40)):
+    """En qué corridas (de cualquier semana) está un pedido."""
+    return await ProgramPlanningService.runs_for_order(arapack_lot)
 
 
 @router.post("/generate", response_model=ProgramView, dependencies=[CanEdit])

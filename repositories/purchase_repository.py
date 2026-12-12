@@ -1,13 +1,41 @@
 """Consultas de pedidos."""
 
-from datetime import datetime
-from typing import List, Optional
+from datetime import datetime, timedelta
+from typing import Dict, List, Literal, Optional, get_args
 
 from models.purchase import Purchase
 from utils.query import ITEMS_PER_PAGE, offset_for, text_search
 
 SEARCH_FIELDS = ("symbol", "order_number", "client", "arapack_lot", "status")
 CLOSED_STATUSES = ["COMPLETADO", "CANCELADO"]
+
+# Vistas de la lista de órdenes (los botones de filtro de la pantalla).
+PurchaseView = Literal["activas", "retrasadas", "semana", "completadas", "canceladas", "todas"]
+PURCHASE_VIEWS: tuple[str, ...] = get_args(PurchaseView)
+# Las vistas de órdenes vivas se ordenan por la entrega más próxima; el resto, por recepción.
+_BY_DELIVERY = {"activas", "retrasadas", "semana"}
+
+
+def view_filter(view: str, now: datetime) -> dict:
+    """Filtro de Mongo para una vista. "Retrasadas" y "semana" se cuentan por día, no por hora."""
+    today = datetime(now.year, now.month, now.day)
+    active = {"status": {"$nin": CLOSED_STATUSES}}
+    if view == "activas":
+        return active
+    if view == "retrasadas":
+        return {**active, "estimated_delivery_date": {"$lt": today}}
+    if view == "semana":
+        return {**active, "estimated_delivery_date": {"$gte": today, "$lt": today + timedelta(days=8)}}
+    if view == "completadas":
+        return {"status": "COMPLETADO"}
+    if view == "canceladas":
+        return {"status": "CANCELADO"}
+    return {}
+
+
+def _list_filter(query: str, view: str, now: datetime) -> dict:
+    parts = [f for f in (text_search(query, SEARCH_FIELDS), view_filter(view, now)) if f]
+    return {"$and": parts} if len(parts) > 1 else (parts[0] if parts else {})
 
 
 class PurchaseRepository:
@@ -24,18 +52,27 @@ class PurchaseRepository:
         return await purchase.insert()
 
     @staticmethod
-    async def get_filtered(query: str, page: int) -> List[Purchase]:
+    async def get_filtered(
+        query: str, page: int, view: str = "todas", now: Optional[datetime] = None
+    ) -> List[Purchase]:
+        sort = ("+estimated_delivery_date", "-receipt_date") if view in _BY_DELIVERY else ("-receipt_date",)
         return (
-            await Purchase.find(text_search(query, SEARCH_FIELDS))
-            .sort("-receipt_date")
+            await Purchase.find(_list_filter(query, view, now or datetime.now()))
+            .sort(*sort)
             .skip(offset_for(page))
             .limit(ITEMS_PER_PAGE)
             .to_list()
         )
 
     @staticmethod
-    async def count(query: str) -> int:
-        return await Purchase.find(text_search(query, SEARCH_FIELDS)).count()
+    async def count(query: str, view: str = "todas", now: Optional[datetime] = None) -> int:
+        return await Purchase.find(_list_filter(query, view, now or datetime.now())).count()
+
+    @staticmethod
+    async def counts(query: str, now: Optional[datetime] = None) -> Dict[str, int]:
+        """Cuántas órdenes hay en cada vista (respetando la búsqueda)."""
+        now = now or datetime.now()
+        return {view: await PurchaseRepository.count(query, view, now) for view in PURCHASE_VIEWS}
 
     @staticmethod
     async def get_null_delivery_dates() -> List[Purchase]:

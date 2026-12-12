@@ -201,6 +201,37 @@ async def test_dashboard_aggregations(api):
     assert backorders[0]["delivery_delay_days"] >= 2
 
 
+async def test_purchase_views_and_counts(api):
+    await create_box(api)
+    await create_purchase(api, "LATE", quantity=1000, due_days=-3)
+    await create_purchase(api, "SOON", quantity=1000, due_days=2)
+    await create_purchase(api, "LATER", quantity=1000, due_days=20)
+    await create_purchase(api, "GONE", quantity=1000, due_days=1)
+    await api.patch("/purchases/changeStatus/GONE", params={"new_status": "CANCELADO"})
+
+    async def lots(view, query=""):
+        response = await api.get("/purchases/getFilteredPurchases",
+                                 params={"view": view, "query": query})
+        assert response.status_code == 200, response.text
+        return [p["arapack_lot"] for p in response.json()]
+
+    # Las vistas de órdenes vivas van por la entrega más próxima.
+    assert await lots("activas") == ["LATE", "SOON", "LATER"]
+    assert await lots("retrasadas") == ["LATE"]
+    assert await lots("semana") == ["SOON"]
+    assert await lots("canceladas") == ["GONE"]
+    assert await lots("completadas") == []
+    assert len(await lots("todas")) == 4
+    assert await lots("activas", query="SOON") == ["SOON"]
+
+    counts = (await api.get("/purchases/getCounts")).json()
+    assert counts == {"activas": 3, "retrasadas": 1, "semana": 1, "completadas": 0,
+                      "canceladas": 1, "todas": 4}
+    assert (await api.get("/purchases/getPages", params={"view": "retrasadas"})).json() == 1
+    assert (await api.get("/purchases/getFilteredPurchases",
+                          params={"view": "otra"})).status_code == 422
+
+
 # ------------------------------------------------------------------- programa
 
 def next_week():
@@ -270,6 +301,11 @@ async def test_reorder_delete_and_mark_produced(api):
     assert cannot.status_code == 409
     after = (await api.delete(f"/program/{program['id']}/runs/{keys[0]}")).json()
     assert {r["run_key"] for r in after["production_runs"]} == {keys[1]}
+
+    # En qué corridas está cada pedido, con el número de corrida de la pantalla
+    where = (await api.get("/program/order-runs", params={"arapack_lot": lot})).json()
+    assert [(r["run_number"], r["status"], r["quantity"]) for r in where] == [(1, "PRODUCIDA", 2000)]
+    assert (await api.get("/program/order-runs", params={"arapack_lot": "NADA"})).json() == []
 
     # Lo producido ya no se vuelve a programar al regenerar
     regenerated = (await api.post("/program/generate", params=next_week())).json()
