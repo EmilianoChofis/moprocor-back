@@ -1,93 +1,101 @@
-"""Purchase model definition."""
+"""Modelo de orden de compra (pedido del cliente)."""
 
-from typing import Optional, List, Literal
 from datetime import datetime
+from typing import List, Literal, Optional
+
+import pymongo
 from beanie import Document, Indexed
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+PurchaseStatus = Literal["ABIERTO", "PARCIAL", "COMPLETADO", "CANCELADO"]
+ProductionStatus = Literal["PENDIENTE", "PARCIAL", "PRODUCIDO"]
+
+IVA = 0.16
 
 
 class DeliveryDate(BaseModel):
-    """DeliveryDate model representing a delivery date."""
+    """Un embarque (entrega parcial o total) del pedido."""
 
     initial_shipping_date: datetime
-    quantity: int
-    comment: str
+    quantity: int = Field(gt=0)
+    comment: str = Field(default="", max_length=500)
     finish_shipping_date: Optional[datetime] = None
 
 
+class PurchaseCreate(BaseModel):
+    """Datos que envía el usuario al registrar un pedido.
+
+    Subtotal, total con IVA y kilos se calculan en el servidor.
+    """
+
+    receipt_date: datetime
+    order_number: str = Field(min_length=1, max_length=60)
+    client: str = Field(min_length=1, max_length=120)
+    symbol: str = Field(min_length=1, max_length=120)
+    repetition_new: str = Field(default="REPETICION", max_length=30)
+    type: str = Field(default="", max_length=40)
+    flute: str = Field(default="", max_length=10)
+    liner: str = Field(default="", max_length=40)
+    ect: int = Field(gt=0, le=200)
+    number_of_inks: int = Field(default=0, ge=0, le=8)
+    quantity: int = Field(gt=0)
+    estimated_delivery_date: datetime
+    unit_cost: float = Field(default=0.0, ge=0)
+    arapack_lot: str = Field(min_length=1, max_length=40)
+    weight: float = Field(default=0.0, ge=0, description="Peso por pieza en kg")
+    comments: str = Field(default="", max_length=1000)
+
+
 class Purchase(Document):
-    """Purchase model representing a purchase document in MongoDB."""
+    """Pedido guardado en MongoDB."""
 
     receipt_date: datetime
     order_number: str
     client: str
     symbol: str
-    repetition_new: str
-    type: str
-    flute: str
-    liner: str
+    repetition_new: str = "REPETICION"
+    type: str = ""
+    flute: str = ""
+    liner: str = ""
     ect: int
-    number_of_inks: Optional[int] = 0
+    number_of_inks: int = 0
     quantity: int
     estimated_delivery_date: Optional[datetime] = None
-    unit_cost: Optional[float] = 0.0
-    arapack_lot: str = Indexed(unique=True)
-    subtotal: float
-    total_invoice: float
-    weight: Optional[float] = 0.0
-    total_kilograms: float
-    delivery_dates: Optional[List[DeliveryDate]] = []
-    missing_quantity: Optional[int] = 0
-    status: Literal["ABIERTO", "PARCIAL", "COMPLETADO", "CANCELADO"] = "ABIERTO"
-    production_status: Literal["PENDIENTE","PARCIAL", "COMPLETO", "PRODUCIDO"] = "PENDIENTE"
-    comments: Optional[str] = ""
-    pending_kilograms: Optional[float] = 0.0
-    delivery_delay_days: Optional[int] = 0
-    created_at: datetime = datetime.now()
+    unit_cost: float = 0.0
+    arapack_lot: Indexed(str, unique=True)  # type: ignore[valid-type]
+    subtotal: float = 0.0
+    total_invoice: float = 0.0
+    weight: float = 0.0
+    total_kilograms: float = 0.0
+    delivery_dates: List[DeliveryDate] = Field(default_factory=list)
+    missing_quantity: int = 0  # piezas por embarcar
+    produced_quantity: int = 0  # piezas ya producidas en la corrugadora
+    status: PurchaseStatus = "ABIERTO"
+    production_status: ProductionStatus = "PENDIENTE"
+    comments: str = ""
+    pending_kilograms: float = 0.0
+    created_at: datetime = Field(default_factory=datetime.now)
     week_of_year: Optional[int] = None
 
     class Settings:
-        """Settings for the Purchase model."""
-
-        use_state_management = True
         name = "purchases"
+        use_state_management = True
+        indexes = [
+            [("status", pymongo.ASCENDING), ("production_status", pymongo.ASCENDING)],
+            [("estimated_delivery_date", pymongo.ASCENDING)],
+            [("receipt_date", pymongo.DESCENDING)],
+            [("symbol", pymongo.ASCENDING)],
+        ]
 
-    class Config:
-        """Configuration for the Purchase model."""
+    def recalculate(self) -> None:
+        """Recalcula importes, kilos y semana a partir de cantidad, costo y peso."""
+        self.subtotal = round(self.unit_cost * self.quantity, 2)
+        self.total_invoice = round(self.subtotal * (1 + IVA), 2)
+        self.total_kilograms = round(self.weight * self.quantity, 3)
+        self.pending_kilograms = round(self.weight * self.missing_quantity, 3)
+        if self.estimated_delivery_date:
+            self.week_of_year = self.estimated_delivery_date.isocalendar()[1]
 
-        json_schema_extra = {
-            "example": {
-                "receipt_date": "2025-01-08T00:00:00",
-                "order_number": "4500247311",
-                "client": "DEGASA S.A DE C.V (PDA)",
-                "symbol": "DEG SUA CE-01 4017016 (PDA)",
-                "repetition_new": "REPETICION",
-                "type": "CRR",
-                "flute": "C",
-                "liner": "KRAFT",
-                "ect": 19,
-                "number_of_inks": 1,
-                "quantity": 10000,
-                "estimated_delivery_date": "2025-01-07T00:00:00",
-                "unit_cost": 6.43,
-                "arapack_lot": "25055",
-                "subtotal": 64300.00,
-                "total_invoice": 74588.00,
-                "weight": 0.222,
-                "total_kilograms": 2220.00,
-                "delivered_quantity": 0,
-                "delivery_dates": [
-                    {
-                        "initial_shipping_date": "2025-01-08T00:00:00",
-                        "quantity": 10000,
-                        "comment": "PRUEBA",
-                        "finish_shipping_date": None,
-                    }
-                ],
-                "missing_quantity": 10000,
-                "status": "ABIERTO",
-                "comments": None,
-                "pending_kilograms": 2220.00,
-                "delivery_delay_days": -45664,
-            }
-        }
+    @property
+    def pending_production(self) -> int:
+        return max(0, self.quantity - self.produced_quantity)

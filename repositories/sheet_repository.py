@@ -1,111 +1,54 @@
-"""
-Sheet repository for interacting with the sheets collection in MongoDB.
-"""
+"""Consultas de láminas."""
 
 from typing import List, Optional
 
 from beanie import PydanticObjectId
-from bson import ObjectId
 
 from models.sheet import Sheet
+from utils.query import ITEMS_PER_PAGE, offset_for, text_search
+
+NUMERIC_FIELDS = ("roll_width", "ect", "p1", "p2", "p3", "grams", "speed")
+
+
+def _filter(query: str) -> dict:
+    query = (query or "").strip()
+    filters = text_search(query, ("description", "boxes"))
+    if query.isdigit():
+        number = int(query)
+        filters.setdefault("$or", []).extend({field: number} for field in NUMERIC_FIELDS)
+    return filters
 
 
 class SheetRepository:
-    """Sheet repository for MongoDB using Beanie ORM functions."""
-
     @staticmethod
-    async def get_all() -> List[Sheet]:
-        """
-        Get all sheets from the database.
-
-        :return: List of all Sheet documents.
-        :rtype: List[Sheet]
-        """
-        return await Sheet.all().to_list()
+    async def get_all(active_only: bool = False) -> List[Sheet]:
+        filters = {"status": True} if active_only else {}
+        return await Sheet.find(filters).sort("roll_width").to_list()
 
     @staticmethod
     async def get_by_id(sheet_id: PydanticObjectId) -> Optional[Sheet]:
-        """
-        Get a sheet by its ID.
+        return await Sheet.get(sheet_id)
 
-        :param sheet_id: The ID of the sheet to retrieve.
-        :type sheet_id: str
-        :return: The Sheet document with the given ID, or None if not found.
-        :rtype: Optional[Sheet]
-        """
-        return await Sheet.find_one({"_id": ObjectId(sheet_id)})
+    @staticmethod
+    async def get_by_ids(sheet_ids: List[PydanticObjectId]) -> List[Sheet]:
+        if not sheet_ids:
+            return []
+        return await Sheet.find({"_id": {"$in": sheet_ids}}).to_list()
 
     @staticmethod
     async def create(sheet: Sheet) -> Sheet:
-        """
-        Create a new sheet in the database.
-
-        :param sheet: The Sheet document to create.
-        :type sheet: Sheet
-        :return: The created Sheet document.
-        :rtype: Sheet
-        """
-        return await Sheet.insert_one(sheet)
+        return await sheet.insert()
 
     @staticmethod
-    async def get_filtered_sheets(
-        query: str, offset: int, limit: int
-    ) -> List[Sheet]:
-        """Obtiene todas las hojas con paginación y total"""
-
-        # Filtro de búsqueda
-        filters = {
-            "$or": [
-                {"grams": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"ect": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"roll_width": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"p1": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"p2": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"p3": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"description": {"$regex": query, "$options": "i"}},
-            ]
-        }
-
-        # Obtener las hojas con paginación
-        sheets = await Sheet.find(filters).skip(offset).limit(limit).to_list()
-
-        return sheets
+    async def get_filtered(query: str, page: int) -> List[Sheet]:
+        return (
+            await Sheet.find(_filter(query))
+            .sort("roll_width")
+            .skip(offset_for(page))
+            .limit(ITEMS_PER_PAGE)
+            .to_list()
+        )
 
     @staticmethod
-    async def get_total_count(query: str) -> int:
-        """Obtiene el total de hojas filtradas"""
-
-        filters = {
-            "$or": [
-                {"grams": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"ect": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"roll_width": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"p1": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"p2": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"p3": {"$in": [int(query)]}} if query.isdigit() else {},
-                {"description": {"$regex": query, "$options": "i"}},
-            ]
-        }
-
-        total_count = await Sheet.find(filters).count()
-        return total_count
-
-    @staticmethod
-    async def update_sheet(
-        sheet_id: PydanticObjectId, update_data: dict
-    ) -> Optional[Sheet]:
-        """
-        Update a sheet in the database.
-
-        :param sheet_id: The ID of the sheet to update.
-        :type sheet_id: PydanticObjectId
-        :param update_data: The data to update in the sheet.
-        :type update_data: dict
-        :return: The updated Sheet document, or None if not found.
-        :rtype: Optional[Sheet]
-        """
-        sheet = await Sheet.get(sheet_id)
-        if not sheet:
-            return None
-        await sheet.update({"$set": update_data})
-        return await Sheet.get(sheet_id)
+    async def count(query: str) -> int:
+        return await Sheet.find(_filter(query)).count()

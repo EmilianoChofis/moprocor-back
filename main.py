@@ -1,87 +1,83 @@
-"""Main application module for the Moprocor backend service."""
+"""Punto de entrada de la API de Moprocor."""
 
-from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
-import uvicorn
-from starlette.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
-import os
+from contextlib import asynccontextmanager
 
-from api.routes import program_planning_router
-from config.logging import logger, log_config
-from config.mongodb import init_db
+import uvicorn
+from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from api.deps import get_current_user
+from api.routes.auth_router import router as auth_router
 from api.routes.box_router import router as box_router
-from api.routes.sheet_router import router as sheet_router
-from api.routes.purchase_router import router as purchase_router
 from api.routes.program_planning_router import router as program_planning_router
+from api.routes.purchase_router import router as purchase_router
 from api.routes.selection_router import router as selection_router
+from api.routes.sheet_router import router as sheet_router
+from config.logging import log_config, logger
+from config.mongodb import close_db, init_db
+from config.settings import settings
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    """
-    Manage the application lifecycle.
-
-    This context manager handles database initialization on startup.
-    """
-    logger.info("Initializing database connection...")
+async def lifespan(_app: FastAPI):
+    if len(settings.jwt_secret) < 32:
+        raise RuntimeError(
+            "JWT_SECRET no está configurado o es muy corto (mínimo 32 caracteres). "
+            "Genera uno con: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+        )
     await init_db()
-    logger.info("Database initialization completed")
     yield
-    logger.info("Shutting down application...")
+    close_db()
 
 
 def create_application() -> FastAPI:
-    """
-    Create and configure the FastAPI application.
-
-    Returns:
-        FastAPI: Configured application instance
-    """
     application = FastAPI(
         title="Moprocor API",
-        description="Backend API for Moprocor service",
-        version="1.0.0",
+        description="API de programación de la corrugadora (Arapack)",
+        version="2.0.0",
         lifespan=lifespan,
     )
 
-    # Configure CORS
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # Allows all origins
-        allow_credentials=True,
-        allow_methods=["*"],  # Allows all methods
-        allow_headers=["*"],  # Allows all headers
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
-    @application.get("/pdf/{filename}", tags=["Files"])
-    async def get_pdf(filename: str):
-        file_path = f"files/{filename}"
+    @application.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
 
-        if not os.path.exists(file_path):
-            return JSONResponse(
-                content={"detail": "PDF no encontrado"}, status_code=404
-            )
+    @application.exception_handler(Exception)
+    async def unhandled(_request: Request, exc: Exception):
+        # No se expone el detalle interno al cliente; queda en el log.
+        logger.exception("Error no controlado: %s", exc)
+        return JSONResponse(status_code=500, content={"detail": "Error interno del servidor"})
 
-        return FileResponse(file_path)
-
-    # Root endpoint
     @application.get("/", tags=["Health"])
     async def root():
         return {"message": "Backend is up and running!"}
 
-    # Register routers
-    application.include_router(router=box_router, prefix="/boxes", tags=["Boxes"])
-    application.include_router(router=sheet_router, prefix="/sheets", tags=["Sheets"])
+    protected = [Depends(get_current_user)]
+    application.include_router(auth_router, prefix="/auth", tags=["Auth"])
+    application.include_router(box_router, prefix="/boxes", tags=["Boxes"], dependencies=protected)
+    application.include_router(sheet_router, prefix="/sheets", tags=["Sheets"], dependencies=protected)
     application.include_router(
-        router=purchase_router, prefix="/purchases", tags=["Purchases"]
+        purchase_router, prefix="/purchases", tags=["Purchases"], dependencies=protected
     )
     application.include_router(
-        router=program_planning_router, prefix="/program", tags=["Program Planning"]
+        program_planning_router, prefix="/program", tags=["Program Planning"], dependencies=protected
     )
     application.include_router(
-        router=selection_router, prefix="/selections", tags=["Selections"]
+        selection_router, prefix="/selections", tags=["Selections"], dependencies=protected
     )
     return application
 
@@ -89,15 +85,11 @@ def create_application() -> FastAPI:
 app = create_application()
 
 if __name__ == "__main__":
-    logger.info("Starting application server...")
-    try:
-        uvicorn.run(
-            "main:app",
-            host="0.0.0.0",
-            port=8000,
-            reload=True,
-            log_config=log_config,
-            log_level=logging.INFO,
-        )
-    except Exception as e:
-        logger.error(f"Failed to start the server: {e}")
+    uvicorn.run(
+        "main:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=True,
+        log_config=log_config,
+        log_level=logging.INFO,
+    )

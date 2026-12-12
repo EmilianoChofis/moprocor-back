@@ -1,0 +1,372 @@
+"""Pruebas de la API completa: seguridad, catálogos, pedidos y programa."""
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from api.routes import auth_router
+
+pytestmark = pytest.mark.asyncio
+
+PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+
+
+def box_form(symbol="DEG CE-10", width="31.5", ect="21", treatment="false", **extra):
+    data = {
+        "symbol": symbol, "ect": ect, "liner": "KRAFT", "width": width, "length": "100",
+        "flute": "C", "treatment": treatment, "client": "DEGASA", "box_type": "CRR",
+        "box_status": "APPROVED", "weight": "0.2",
+    }
+    data.update(extra)
+    return data
+
+
+async def create_box(api, **kwargs):
+    response = await api.post("/boxes/create", data=box_form(**kwargs))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def create_sheet(api, roll_width=133, ect=(19, 21), speed=80):
+    response = await api.post("/sheets/create", json={
+        "roll_width": roll_width, "p1": 110, "p2": 115, "p3": 110, "ect": list(ect),
+        "grams": 335, "speed": speed,
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def create_purchase(api, lot, symbol="DEG CE-10", quantity=4000, due_days=3):
+    due = datetime.now() + timedelta(days=due_days)
+    response = await api.post("/purchases/create", json={
+        "receipt_date": datetime.now().isoformat(),
+        "order_number": f"OC-{lot}", "client": "DEGASA", "symbol": symbol, "ect": 21,
+        "quantity": quantity, "estimated_delivery_date": due.isoformat(),
+        "unit_cost": 5.0, "arapack_lot": lot,
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+# ------------------------------------------------------------------ seguridad
+
+async def test_routes_require_token(anon):
+    for path in ("/boxes/getAll", "/sheets/getAll", "/purchases/getAll",
+                 "/program/week?year=2030&week=1", "/selections/sheets/current"):
+        response = await anon.get(path)
+        assert response.status_code == 401, path
+
+
+async def test_invalid_token_is_rejected(anon):
+    anon.headers["Authorization"] = "Bearer abc.def.ghi"
+    assert (await anon.get("/boxes/getAll")).status_code == 401
+
+
+async def test_login_wrong_password_and_lockout(anon, users):
+    auth_router._failed.clear()
+    for _ in range(auth_router.MAX_FAILED_ATTEMPTS):
+        response = await anon.post("/auth/login", json={"username": "admin", "password": "mala"})
+        assert response.status_code == 401
+    response = await anon.post("/auth/login", json={"username": "admin", "password": "mala"})
+    assert response.status_code == 429
+    auth_router._failed.clear()
+
+
+async def test_viewer_cannot_modify(viewer):
+    response = await viewer.post("/sheets/create", json={
+        "roll_width": 133, "p1": 1, "p2": 1, "p3": 1, "ect": [21], "grams": 1, "speed": 80,
+    })
+    assert response.status_code == 403
+    assert (await viewer.get("/sheets/getAll")).status_code == 200
+
+
+async def test_only_admin_creates_users(api, anon, users):
+    response = await api.post("/auth/users", json={"username": "nuevo", "password": "12345678"})
+    assert response.status_code == 403
+    login = await anon.post("/auth/login", json={"username": "admin",
+                                                "password": "contraseña-segura"})
+    anon.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
+    response = await anon.post("/auth/users", json={"username": "nuevo", "password": "12345678"})
+    assert response.status_code == 201
+    assert "password_hash" not in response.text
+
+
+async def test_search_is_literal_not_regex(api):
+    await create_box(api, symbol="CAJA.1")
+    await create_box(api, symbol="CAJAX1")
+    response = await api.get("/boxes/getFilteredBoxes", params={"query": "CAJA.1"})
+    assert [b["symbol"] for b in response.json()] == ["CAJA.1"]
+    # Una regex maliciosa se trata como texto y no truena.
+    response = await api.get("/boxes/getFilteredBoxes", params={"query": "(a+)+$"})
+    assert response.status_code == 200 and response.json() == []
+
+
+async def test_pdf_upload_is_validated_and_renamed(api):
+    bad = await api.post("/boxes/create", data=box_form(symbol="X"),
+                         files={"file": ("../../evil.pdf", b"not a pdf", "application/pdf")})
+    assert bad.status_code == 400
+
+    ok = await api.post("/boxes/create", data=box_form(symbol="Y"),
+                        files={"file": ("../../evil.pdf", PDF, "application/pdf")})
+    assert ok.status_code == 201
+    box = ok.json()
+    assert "evil" not in box["pdf_link"] and "/" not in box["pdf_link"]
+
+    pdf = await api.get(f"/boxes/pdf/{box['_id']}")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+
+
+async def test_internal_errors_do_not_leak(api):
+    response = await api.get("/sheets/getById/no-es-un-id")
+    assert response.status_code == 422
+
+
+# ------------------------------------------------------------------ catálogos
+
+async def test_box_crud_and_symbol_rename_cascades(api):
+    box = await create_box(api)
+    duplicated = await api.post("/boxes/create", data=box_form())
+    assert duplicated.status_code == 409
+
+    sheet = await create_sheet(api)
+    await api.put(f"/sheets/update/{sheet['_id']}", json={"boxes": ["DEG CE-10"]})
+    await create_purchase(api, "L1")
+
+    renamed = await api.put(f"/boxes/update/{box['_id']}", data=box_form(symbol="DEG CE-11"))
+    assert renamed.status_code == 200
+    assert (await api.get(f"/sheets/getById/{sheet['_id']}")).json()["boxes"] == ["DEG CE-11"]
+    purchase = (await api.get("/purchases/getByArapackLot", params={"arapack_lot": "L1"})).json()
+    assert purchase["symbol"] == "DEG CE-11"
+
+
+async def test_sheet_update_rejects_unknown_fields_and_boxes(api):
+    sheet = await create_sheet(api)
+    response = await api.put(f"/sheets/update/{sheet['_id']}", json={"boxes": ["NO EXISTE"]})
+    assert response.status_code == 422
+    response = await api.put(f"/sheets/update/{sheet['_id']}",
+                             json={"speed": 95, "_id": "hack", "revision_id": "x"})
+    assert response.status_code == 200
+    assert response.json()["speed"] == 95 and response.json()["_id"] == sheet["_id"]
+
+
+async def test_pagination(api):
+    for i in range(17):
+        await create_box(api, symbol=f"BOX {i:02d}")
+    assert (await api.get("/boxes/getPages")).json() == 2
+    page2 = (await api.get("/boxes/getFilteredBoxes", params={"page": 2})).json()
+    assert len(page2) == 2
+
+
+# -------------------------------------------------------------------- pedidos
+
+async def test_purchase_rules(api):
+    await create_box(api)
+    purchase = await create_purchase(api, "L1", quantity=1000)
+    assert purchase["subtotal"] == 5000 and purchase["total_invoice"] == 5800
+    assert purchase["total_kilograms"] == 200  # 0.2 kg de la caja × 1000
+    assert purchase["week_of_year"]
+
+    unknown = await api.post("/purchases/create", json={
+        **{k: purchase[k] for k in ("receipt_date", "order_number", "client", "ect")},
+        "symbol": "NO EXISTE", "quantity": 1, "arapack_lot": "L2",
+        "estimated_delivery_date": purchase["estimated_delivery_date"],
+    })
+    assert unknown.status_code == 422
+
+    too_much = await api.patch("/purchases/createShipping/L1", json={
+        "initial_shipping_date": datetime.now().isoformat(), "quantity": 1001})
+    assert too_much.status_code == 422
+
+    shipped = await api.patch("/purchases/createShipping/L1", json={
+        "initial_shipping_date": datetime.now().isoformat(), "quantity": 1000})
+    assert shipped.json()["status"] == "PARCIAL" and shipped.json()["missing_quantity"] == 0
+    done = await api.patch("/purchases/completeShipping/L1", params={"index": 0})
+    assert done.json()["status"] == "COMPLETADO"
+
+    # Solo fecha (antes tronaba si no venía la fecha o la cantidad)
+    await create_purchase(api, "L3", quantity=500)
+    only_qty = await api.patch("/purchases/update_delivery_date/L3", json={"new_quantity": 800})
+    assert only_qty.status_code == 200 and only_qty.json()["subtotal"] == 4000
+
+
+async def test_dashboard_aggregations(api):
+    await create_box(api)
+    await create_purchase(api, "L1", quantity=1000, due_days=-3)
+    await create_purchase(api, "L2", quantity=1000)
+    await api.patch("/purchases/changeStatus/L2", params={"new_status": "CANCELADO"})
+    assert (await api.get("/purchases/getMonthlyInvoice")).json() == 5800
+    assert (await api.get("/purchases/getMonthlyKilograms")).json() == 200
+    backorders = (await api.get("/purchases/getBackorders")).json()
+    assert [b["arapack_lot"] for b in backorders] == ["L1"]
+    assert backorders[0]["delivery_delay_days"] >= 2
+
+
+# ------------------------------------------------------------------- programa
+
+def next_week():
+    year, week, _ = (datetime.now() + timedelta(days=7)).isocalendar()
+    return {"year": year, "week": week}
+
+
+async def test_generate_program_end_to_end(api):
+    await create_sheet(api, roll_width=133)
+    await create_box(api, symbol="A", width="40")
+    await create_box(api, symbol="B", width="9")
+    await create_purchase(api, "LA", symbol="A", quantity=3000, due_days=8)
+    await create_purchase(api, "LB", symbol="B", quantity=10000, due_days=9)
+
+    program = (await api.post("/program/generate", params=next_week())).json()
+    runs = program["production_runs"]
+    assert runs, program
+    first = runs[0]
+    assert {b["symbol"] for b in first["processed_boxes"]} == {"A", "B"}
+    assert first["refile"] == 4 and not first["authorized_refile"]
+    totals = {}
+    for run in runs:
+        for b in run["processed_boxes"]:
+            totals[b["arapack_lot"]] = totals.get(b["arapack_lot"], 0) + b["quantity"]
+    assert totals == {"LA": 3000, "LB": 10000}
+    # Encadenadas, sin traslapes
+    for prev, cur in zip(runs, runs[1:]):
+        assert cur["start_time"] >= prev["end_time"]
+    assert program["summary"]["runs"] >= 1
+
+    # Publicado: no se regenera sin confirmar
+    published = await api.post(f"/program/{program['id']}/publish")
+    assert published.json()["status"] == "PUBLICADO"
+    assert (await api.post("/program/generate", params=next_week())).status_code == 409
+    assert (await api.post("/program/generate",
+                           params={**next_week(), "force": True})).status_code == 200
+
+
+async def test_reorder_delete_and_mark_produced(api):
+    await create_sheet(api, roll_width=133)
+    await create_box(api, symbol="A", width="31.5")
+    await create_box(api, symbol="C", width="31.5", ect="19")
+    await create_purchase(api, "LA", symbol="A", quantity=2000, due_days=8)
+    await create_purchase(api, "LC", symbol="C", quantity=2000, due_days=9)
+
+    program = (await api.post("/program/generate", params=next_week())).json()
+    keys = list(dict.fromkeys(r["run_key"] for r in program["production_runs"]))
+    assert len(keys) == 2
+    start = program["production_runs"][0]["start_time"]
+
+    reordered = (await api.put(f"/program/{program['id']}/order",
+                               json={"run_keys": list(reversed(keys))})).json()
+    assert reordered["production_runs"][0]["run_key"] == keys[1]
+    assert reordered["production_runs"][0]["start_time"] == start
+
+    bad = await api.put(f"/program/{program['id']}/order", json={"run_keys": keys[:1]})
+    assert bad.status_code == 422
+
+    run = reordered["production_runs"][0]
+    produced = await api.patch(f"/program/runs/{run['_id']}/status", json={"status": "PRODUCIDA"})
+    assert produced.json()["status"] == "PRODUCIDA"
+    lot = run["processed_boxes"][0]["arapack_lot"]
+    purchase = (await api.get("/purchases/getByArapackLot", params={"arapack_lot": lot})).json()
+    assert purchase["produced_quantity"] == 2000 and purchase["production_status"] == "PRODUCIDO"
+
+    cannot = await api.delete(f"/program/{program['id']}/runs/{run['run_key']}")
+    assert cannot.status_code == 409
+    after = (await api.delete(f"/program/{program['id']}/runs/{keys[0]}")).json()
+    assert {r["run_key"] for r in after["production_runs"]} == {keys[1]}
+
+    # Lo producido ya no se vuelve a programar al regenerar
+    regenerated = (await api.post("/program/generate", params=next_week())).json()
+    produced_lots = [b["arapack_lot"] for r in regenerated["production_runs"]
+                     if r["status"] == "PROGRAMADA" for b in r["processed_boxes"]]
+    assert lot not in produced_lots
+
+
+async def test_cancel_marks_program_stale_and_is_excluded(api):
+    await create_sheet(api)
+    await create_box(api, symbol="A", width="31.5")
+    await create_purchase(api, "LA", symbol="A", quantity=2000, due_days=8)
+    await api.post("/program/generate", params=next_week())
+    await api.patch("/purchases/changeStatus/LA", params={"new_status": "CANCELADO"})
+    program = (await api.get("/program/week", params=next_week())).json()
+    assert program["stale"] is True
+    regenerated = (await api.post("/program/generate", params=next_week())).json()
+    assert regenerated["production_runs"] == [] and regenerated["stale"] is False
+
+
+async def test_unassignable_orders_are_reported(api):
+    await create_sheet(api, roll_width=110)
+    await create_box(api, symbol="WIDE", width="120")
+    await create_purchase(api, "LW", symbol="WIDE", quantity=100, due_days=8)
+    program = (await api.post("/program/generate", params=next_week())).json()
+    assert program["unassigned"][0]["arapack_lot"] == "LW"
+
+
+async def test_past_week_cannot_be_generated(api):
+    response = await api.post("/program/generate", params={"year": 2024, "week": 10})
+    assert response.status_code == 409
+
+
+async def test_selection_filter(api):
+    await create_box(api, symbol="A", width="31.5")
+    await create_box(api, symbol="W", width="20")
+    await create_box(api, symbol="T", width="20", treatment="true")
+    sheet = await create_sheet(api)
+    await api.post("/selections/sheets", json=[sheet["_id"]])
+    await api.post("/selections/boxes/wildcards", json=["W", "T"])
+    result = (await api.get("/selections/filter/A")).json()
+    assert [b["symbol"] for b in result["valid_box_wildcards"]] == ["W"]
+    assert len(result["valid_sheets"]) == 1
+
+
+async def test_earlier_week_takes_orders_from_later_draft(api):
+    await create_sheet(api)
+    await create_box(api, symbol="A", width="31.5")
+    await create_purchase(api, "LA", symbol="A", quantity=2000, due_days=15)
+    year, week, _ = (datetime.now() + timedelta(days=14)).isocalendar()
+    later = {"year": year, "week": week}
+    assert (await api.post("/program/generate", params=later)).json()["production_runs"]
+
+    earlier = (await api.post("/program/generate", params=next_week())).json()
+    assert {b["arapack_lot"] for r in earlier["production_runs"]
+            for b in r["processed_boxes"]} == {"LA"}
+    assert (await api.get("/program/week", params=later)).json()["stale"] is True
+
+    # Un programa publicado sí reserva sus piezas.
+    await api.post("/program/generate", params=later)
+    later_program = (await api.get("/program/week", params=later)).json()
+    if later_program["production_runs"]:
+        await api.post(f"/program/{later_program['id']}/publish")
+
+
+async def test_reorder_renumbers_parts_and_keeps_chain(api):
+    await create_sheet(api, roll_width=133)
+    await create_box(api, symbol="A", width="40")
+    await create_box(api, symbol="B", width="9")
+    await create_purchase(api, "LA", symbol="A", quantity=1000, due_days=8)
+    await create_purchase(api, "LB", symbol="B", quantity=50000, due_days=9)
+    program = (await api.post("/program/generate", params=next_week())).json()
+    keys = list(dict.fromkeys(r["run_key"] for r in program["production_runs"]))
+    assert len(keys) >= 2
+    first_start = program["production_runs"][0]["start_time"]
+
+    result = (await api.put(f"/program/{program['id']}/order",
+                            json={"run_keys": list(reversed(keys))})).json()
+    runs = result["production_runs"]
+    assert runs[0]["start_time"] == first_start
+    for prev, cur in zip(runs, runs[1:]):
+        assert cur["start_time"] >= prev["end_time"]
+    parts = [b["part"] for r in runs for b in r["processed_boxes"] if b["arapack_lot"] == "LB"]
+    seen = list(dict.fromkeys(parts))
+    assert seen == sorted(seen) and seen[0] == 1
+
+
+async def test_empty_week_reports_orders_scheduled_elsewhere(api):
+    await create_sheet(api)
+    await create_box(api, symbol="A", width="31.5")
+    await create_purchase(api, "LA", symbol="A", quantity=2000, due_days=15)
+    first = (await api.post("/program/generate", params=next_week())).json()
+    assert first["production_runs"] and first["elsewhere"] == []
+
+    year, week, _ = (datetime.now() + timedelta(days=14)).isocalendar()
+    later = (await api.post("/program/generate", params={"year": year, "week": week})).json()
+    assert later["production_runs"] == []
+    assert later["elsewhere"] == [
+        {"year": first["year"], "week": first["week"], "status": "BORRADOR", "orders": 1}
+    ]

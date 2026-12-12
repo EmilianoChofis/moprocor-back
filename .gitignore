@@ -1,2 +1,9 @@
 .env
 .idea
+.vscode
+.venv
+__pycache__/
+*.pyc
+.pytest_cache/
+files/
+tests/.files/

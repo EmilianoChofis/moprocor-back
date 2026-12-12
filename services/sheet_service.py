@@ -1,88 +1,76 @@
-"""Sheet service module for interacting with the sheets' repository."""
+"""Lógica de negocio de láminas."""
 
-from typing import List, Dict, Optional
+from typing import List
 
 from beanie import PydanticObjectId
 from fastapi import HTTPException
+
+from models.sheet import Sheet, SheetFields, SheetUpdate
+from repositories.box_repository import BoxRepository
 from repositories.sheet_repository import SheetRepository
-from models.sheet import Sheet
+from utils.query import total_pages
 
 
 class SheetService:
-    """Class for Sheet service."""
-
     @staticmethod
     async def get_all_sheets() -> List[Sheet]:
-        """Get all sheets from the database."""
         return await SheetRepository.get_all()
 
     @staticmethod
     async def get_sheet_by_id(sheet_id: PydanticObjectId) -> Sheet:
-        """Get a sheet by its ID."""
         sheet = await SheetRepository.get_by_id(sheet_id)
         if not sheet:
-            raise HTTPException(status_code=404, detail="Sheet not found")
+            raise HTTPException(status_code=404, detail="Lámina no encontrada")
         return sheet
 
     @staticmethod
-    async def create_sheet(sheet: Sheet) -> Sheet:
-        """Create a sheet."""
-        return await SheetRepository.create(sheet)
+    async def _check_boxes(symbols: List[str]) -> List[str]:
+        unique = list(dict.fromkeys(s.strip() for s in symbols if s.strip()))
+        found = {b.symbol for b in await BoxRepository.get_by_symbols(unique)}
+        missing = [s for s in unique if s not in found]
+        if missing:
+            raise HTTPException(
+                status_code=422, detail=f"No existen las cajas: {', '.join(missing)}"
+            )
+        return unique
 
     @staticmethod
-    async def get_filtered_sheets(
-        query: str, page: int, items_per_page: int
-    ) -> Dict[str, list[Sheet]]:
-        """Get all sheets with pagination and total."""
-        offset = (page - 1) * items_per_page
-
-        return await SheetRepository.get_filtered_sheets(query, offset, items_per_page)
+    async def create_sheet(data: SheetFields) -> Sheet:
+        data.boxes = await SheetService._check_boxes(data.boxes)
+        data.ect = sorted(set(data.ect))
+        return await SheetRepository.create(Sheet(**data.model_dump()))
 
     @staticmethod
-    async def get_pages(query: str, items_per_page: int) -> int:
-        """Get the total number of sheets."""
-        total_items = await SheetRepository.get_total_count(query)
-        total_pages = (total_items + items_per_page - 1) // items_per_page
-        return total_pages
+    async def get_filtered_sheets(query: str, page: int) -> List[Sheet]:
+        return await SheetRepository.get_filtered(query, page)
 
     @staticmethod
-    async def update_sheet(
-        sheet_id: PydanticObjectId, update_data: dict
-    ) -> Optional[Sheet]:
-        """Update a sheet."""
-        sheet = await SheetRepository.update_sheet(sheet_id, update_data)
-        if not sheet:
-            raise HTTPException(status_code=404, detail="Sheet not found")
+    async def get_pages(query: str) -> int:
+        return total_pages(await SheetRepository.count(query))
+
+    @staticmethod
+    async def update_sheet(sheet_id: PydanticObjectId, data: SheetUpdate) -> Sheet:
+        sheet = await SheetService.get_sheet_by_id(sheet_id)
+        changes = data.model_dump(exclude_unset=True, exclude_none=True)
+        if "boxes" in changes:
+            changes["boxes"] = await SheetService._check_boxes(changes["boxes"])
+        if "ect" in changes:
+            changes["ect"] = sorted(set(changes["ect"]))
+        for key, value in changes.items():
+            setattr(sheet, key, value)
+        await sheet.save()
         return sheet
 
     @staticmethod
-    async def change_status(sheet_id: PydanticObjectId) -> Optional[Sheet]:
-        """Change the status of a sheet."""
-        try:
-            sheet = await SheetRepository.get_by_id(sheet_id)
-            if not sheet:
-                raise HTTPException(status_code=404, detail="Sheet not found")
-
-            sheet.status = not sheet.status
-            await sheet.save()
-
-            return sheet
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+    async def change_status(sheet_id: PydanticObjectId) -> Sheet:
+        sheet = await SheetService.get_sheet_by_id(sheet_id)
+        sheet.status = not sheet.status
+        await sheet.save()
+        return sheet
 
     @staticmethod
-    async def update_available_meters(
-        sheet_id: PydanticObjectId, meters: int
-    ) -> Optional[Sheet]:
-        """Update the available meters of a sheet."""
-        try:
-            sheet = await SheetRepository.get_by_id(sheet_id)
-            if not sheet:
-                raise HTTPException(status_code=404, detail="Sheet not found")
-
-            sheet.available_meters = meters
-            await sheet.save()
-
-            return sheet
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+    async def update_available_meters(sheet_id: PydanticObjectId, meters: int) -> Sheet:
+        sheet = await SheetService.get_sheet_by_id(sheet_id)
+        sheet.available_meters = meters
+        await sheet.save()
+        return sheet

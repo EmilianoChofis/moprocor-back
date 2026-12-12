@@ -1,106 +1,86 @@
-"""
-Repository for Purchase documents in the database.
-"""
+"""Consultas de pedidos."""
 
-from typing import List
+from datetime import datetime
+from typing import List, Optional
 
-from models.box import Box
 from models.purchase import Purchase
-from models.sheet import Sheet
+from utils.query import ITEMS_PER_PAGE, offset_for, text_search
+
+SEARCH_FIELDS = ("symbol", "order_number", "client", "arapack_lot", "status")
+CLOSED_STATUSES = ["COMPLETADO", "CANCELADO"]
 
 
 class PurchaseRepository:
-    """Purchase repository for MongoDB using Beanie ORM functions."""
+    @staticmethod
+    async def get_all() -> List[Purchase]:
+        return await Purchase.find_all().sort("-receipt_date").to_list()
 
     @staticmethod
-    async def get_all():
-        """
-        Get all purchases from the database.
-        :return: List of all Purchase documents.
-        :rtype: List[Purchase]
-        """
-        return await Purchase.all().to_list()
+    async def get_by_arapack_lot(arapack_lot: str) -> Optional[Purchase]:
+        return await Purchase.find_one(Purchase.arapack_lot == arapack_lot)
 
     @staticmethod
-    async def get_by_arapack_lot(purchase_arapack_lot: str):
-        """
-        Get a purchase by its ID.
-        :param purchase_arapack_lot: The ID of the Purchase document.
-        :return: The Purchase document with the given ID, or None if not found.
-        :rtype: Purchase
-        """
-        return await Purchase.find_one({"arapack_lot": purchase_arapack_lot})
+    async def create(purchase: Purchase) -> Purchase:
+        return await purchase.insert()
 
     @staticmethod
-    async def get_filtered_purchases(
-        query: str, offset: int, limit: int
-    ) -> List[Purchase]:
-        # Filtro de búsqueda
-        filters = {
-            "$or": [
-                {"symbol": {"$regex": query, "$options": "i"}},
-                {"order_number": {"$regex": query, "$options": "i"}},
-                {"client": {"$regex": query, "$options": "i"}},
-                {"arapack_lot": {"$regex": query, "$options": "i"}},
-            ]
-        }
-
-        collection = Purchase.get_motor_collection()
-        cursor = (
-            collection.find(filters).sort("receipt_date", -1).skip(offset).limit(limit)
+    async def get_filtered(query: str, page: int) -> List[Purchase]:
+        return (
+            await Purchase.find(text_search(query, SEARCH_FIELDS))
+            .sort("-receipt_date")
+            .skip(offset_for(page))
+            .limit(ITEMS_PER_PAGE)
+            .to_list()
         )
-        # purchases = await Purchase.find(filters).sort("receipt_date", 1).skip(offset).limit(limit).to_list()
-        purchases = await cursor.to_list(length=None)
-
-        return purchases
 
     @staticmethod
-    async def get_total_count(query: str) -> int:
-        """
-        Get the total count of filtered purchases.
-
-        :param query: The search query to filter purchases.
-        :type query: str
-        :return: The total count of filtered purchases.
-        :rtype: int
-        """
-        filters = {
-            "$or": [
-                {"symbol": {"$regex": query, "$options": "i"}},
-                {"order_number": {"$regex": query, "$options": "i"}},
-                {"client": {"$regex": query, "$options": "i"}},
-                {"arapack_lot": {"$regex": query, "$options": "i"}},
-            ]
-        }
-
-        total_count = await Purchase.find(filters).count()
-        return total_count
+    async def count(query: str) -> int:
+        return await Purchase.find(text_search(query, SEARCH_FIELDS)).count()
 
     @staticmethod
-    async def create(purchase: Purchase):
-        """
-        Create a new purchase in the database.
-        :param purchase: The Purchase document to create.
-        :type purchase: Purchase
-        :return: The created Purchase document.
-        :rtype: Purchase
-        """
-        return await purchase.create()
-
-    @staticmethod
-    async def get_null_delivery_dates():
-        """
-        Get purchases with null delivery dates.
-        :return: List of Purchase documents with null delivery dates.
-        :rtype: List[Purchase]
-        """
+    async def get_null_delivery_dates() -> List[Purchase]:
         return await Purchase.find({"estimated_delivery_date": None}).to_list()
 
     @staticmethod
-    async def get_filtered_purchases_by_status() -> List[Purchase]:
-        """
-        Get purchases filtered by specific statuses (SN and EN PROCESO).
-        :return: List of Purchase documents with status SN or EN PROCESO.
-        :rtype: List[Purchase]
-        """
-        return await Purchase.find({"production_status": {"$in": ["PENDIENTE", "PARCIAL"]}}).to_list()
+    async def get_pending_production() -> List[Purchase]:
+        """Pedidos abiertos a los que todavía les falta producción."""
+        return (
+            await Purchase.find(
+                {
+                    "status": {"$nin": CLOSED_STATUSES},
+                    "production_status": {"$in": ["PENDIENTE", "PARCIAL"]},
+                }
+            )
+            .sort("estimated_delivery_date")
+            .to_list()
+        )
+
+    @staticmethod
+    async def get_backorders(now: datetime) -> List[Purchase]:
+        """Pedidos con fecha de entrega vencida y piezas sin embarcar."""
+        return (
+            await Purchase.find(
+                {
+                    "status": {"$nin": CLOSED_STATUSES},
+                    "estimated_delivery_date": {"$lt": now},
+                    "missing_quantity": {"$gt": 0},
+                }
+            )
+            .sort("estimated_delivery_date")
+            .to_list()
+        )
+
+    @staticmethod
+    async def sum_between(field: str, start: datetime, end: datetime) -> float:
+        """Suma ``field`` de los pedidos recibidos en [start, end), sin cancelados."""
+        pipeline = [
+            {
+                "$match": {
+                    "receipt_date": {"$gte": start, "$lt": end},
+                    "status": {"$ne": "CANCELADO"},
+                }
+            },
+            {"$group": {"_id": None, "total": {"$sum": f"${field}"}}},
+        ]
+        result = await Purchase.aggregate(pipeline).to_list()
+        return float(result[0]["total"]) if result else 0.0

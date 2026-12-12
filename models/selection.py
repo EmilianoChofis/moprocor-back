@@ -5,6 +5,7 @@ Models for Sheet selection and Box wildcard lists.
 from datetime import datetime
 from typing import List, Optional
 
+from pydantic import ConfigDict
 from beanie import Document, PydanticObjectId
 
 
@@ -18,14 +19,11 @@ class SheetsSelection(Document):
 
         name = "sheets_selections"
 
-    class Config:
-        """Configuration for the SheetsSelection model."""
-
-        json_schema_extra = {
+    model_config = ConfigDict(json_schema_extra={
             "example": {
                 "sheet_ids": ["507f1f77bcf86cd799439011"],
             }
-        }
+        })
 
 
 class BoxWildcardList(Document):
@@ -38,11 +36,8 @@ class BoxWildcardList(Document):
 
         name = "box_wildcards"
 
-    class Config:
-        """Configuration for the BoxWildcardList model."""
-
-        json_schema_extra = {
+    model_config = ConfigDict(json_schema_extra={
             "example": {
                 "box_symbols": ["DEGASA 04"],
             }
-        }
+        })
