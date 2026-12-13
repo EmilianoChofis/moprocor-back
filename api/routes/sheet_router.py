@@ -1,12 +1,12 @@
 """Rutas de láminas."""
 
-from typing import List
+from typing import Dict, List, Optional
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Query, status
 
 from api.deps import CanEdit
-from models.sheet import Sheet, SheetFields, SheetUpdate
+from models.sheet import Sheet, SheetFields, SheetFit, SheetSummary, SheetUpdate
 from services.sheet_service import SheetService
 
 router = APIRouter()
@@ -30,13 +30,43 @@ async def create_sheet(sheet: SheetFields):
 
 
 @router.get("/getFilteredSheets", response_model=List[Sheet])
-async def get_filtered_sheets(query: str = Query("", max_length=100), page: int = Query(1, ge=1)):
-    return await SheetService.get_filtered_sheets(query, page)
+async def get_filtered_sheets(
+    query: str = Query("", max_length=100),
+    page: int = Query(1, ge=1),
+    active: Optional[bool] = None,
+):
+    return await SheetService.get_filtered_sheets(query, page, active)
 
 
 @router.get("/getPages", response_model=int)
-async def get_pages(query: str = Query("", max_length=100)):
-    return await SheetService.get_pages(query)
+async def get_pages(query: str = Query("", max_length=100), active: Optional[bool] = None):
+    return await SheetService.get_pages(query, active)
+
+
+@router.get("/getCounts", response_model=Dict[str, int])
+async def get_counts(query: str = Query("", max_length=100)):
+    """Rollos en total, activos e inactivos."""
+    return await SheetService.get_counts(query)
+
+
+@router.get("/previewFits", response_model=List[SheetFit])
+async def preview_fits(
+    roll_width: float = Query(gt=0, le=400), ect: List[int] = Query(min_length=1)
+):
+    """Qué cajas cabrían en un rollo con ese ancho y ECT (para el formulario)."""
+    return await SheetService.fits(roll_width, ect)
+
+
+@router.get("/fitCounts", response_model=Dict[str, int])
+async def get_fit_counts():
+    """Cuántas cajas caben en cada rollo (id → número de cajas)."""
+    return await SheetService.fit_counts()
+
+
+@router.get("/summary/{sheet_id}", response_model=SheetSummary)
+async def get_summary(sheet_id: PydanticObjectId):
+    """Cajas que caben en el rollo y su uso en la semana actual."""
+    return await SheetService.summary(sheet_id)
 
 
 @router.put("/update/{sheet_id}", response_model=Sheet, dependencies=[CanEdit])

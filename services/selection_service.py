@@ -5,7 +5,6 @@ from typing import Dict, List, Optional
 from beanie import PydanticObjectId
 from fastapi import HTTPException
 
-from config.settings import settings
 from models.box import Box
 from models.selection import BoxWildcardList, SheetsSelection
 from models.sheet import Sheet
@@ -13,6 +12,7 @@ from repositories.box_repository import BoxRepository
 from repositories.selection_repository import BoxWildcardRepository, SheetsSelectionRepository
 from repositories.sheet_repository import SheetRepository
 from scheduling.optimizer import BoxSpec
+from services.sheet_service import sheet_spec
 
 
 def _spec(box: Box) -> BoxSpec:
@@ -72,11 +72,9 @@ class SelectionService:
                 if b.symbol != box.symbol and _spec(b).compatible_with(spec)
             ]
 
+        # Los mismos rollos y la misma regla que usa el programa: rollos activos que aceptan la caja.
         sheets = [
-            s for s in await SelectionService.get_current_sheet_selection()
-            if s.status and (
-                box.symbol in s.boxes
-                or (box.ect in s.ect and box.width + settings.min_refile_cm <= s.roll_width)
-            )
+            s for s in await SheetRepository.get_all(active_only=True)
+            if sheet_spec(s).accepts(spec)
         ]
         return {"valid_box_wildcards": wildcards, "valid_sheets": sheets}

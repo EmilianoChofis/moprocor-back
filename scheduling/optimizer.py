@@ -85,6 +85,20 @@ class SheetSpec:
         return box.ect in self.ect and box.width + settings.min_refile_cm <= self.roll_width
 
 
+def single_box_fit(sheet: SheetSpec, box: BoxSpec) -> Optional[tuple[int, float]]:
+    """Salidas y refile si la caja va sola en el rollo (las más salidas posibles).
+
+    Es la misma cuenta que usa el optimizador antes de buscar una caja para combinar;
+    ``None`` si el rollo no acepta la caja.
+    """
+    if not sheet.accepts(box):
+        return None
+    outputs = min(settings.max_outputs, math.floor((sheet.roll_width - settings.min_refile_cm) / box.width))
+    if outputs < 1:
+        return None
+    return outputs, round(sheet.roll_width - box.width * outputs, 1)
+
+
 @dataclass
 class Demand:
     """Cantidad pendiente de producir de un pedido."""

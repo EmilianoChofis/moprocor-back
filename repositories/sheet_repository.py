@@ -1,6 +1,6 @@
 """Consultas de láminas."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from beanie import PydanticObjectId
 
@@ -10,12 +10,14 @@ from utils.query import ITEMS_PER_PAGE, offset_for, text_search
 NUMERIC_FIELDS = ("roll_width", "ect", "p1", "p2", "p3", "grams", "speed")
 
 
-def _filter(query: str) -> dict:
+def _filter(query: str, active: Optional[bool] = None) -> dict:
     query = (query or "").strip()
     filters = text_search(query, ("description", "boxes"))
     if query.isdigit():
         number = int(query)
         filters.setdefault("$or", []).extend({field: number} for field in NUMERIC_FIELDS)
+    if active is not None:
+        filters = {"$and": [filters, {"status": active}]} if filters else {"status": active}
     return filters
 
 
@@ -40,9 +42,9 @@ class SheetRepository:
         return await sheet.insert()
 
     @staticmethod
-    async def get_filtered(query: str, page: int) -> List[Sheet]:
+    async def get_filtered(query: str, page: int, active: Optional[bool] = None) -> List[Sheet]:
         return (
-            await Sheet.find(_filter(query))
+            await Sheet.find(_filter(query, active))
             .sort("roll_width")
             .skip(offset_for(page))
             .limit(ITEMS_PER_PAGE)
@@ -50,5 +52,13 @@ class SheetRepository:
         )
 
     @staticmethod
-    async def count(query: str) -> int:
-        return await Sheet.find(_filter(query)).count()
+    async def count(query: str, active: Optional[bool] = None) -> int:
+        return await Sheet.find(_filter(query, active)).count()
+
+    @staticmethod
+    async def counts(query: str) -> Dict[str, int]:
+        return {
+            "todos": await SheetRepository.count(query),
+            "activos": await SheetRepository.count(query, True),
+            "inactivos": await SheetRepository.count(query, False),
+        }

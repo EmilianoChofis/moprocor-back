@@ -444,3 +444,28 @@ async def test_empty_week_reports_orders_scheduled_elsewhere(api):
     assert later["elsewhere"] == [
         {"year": first["year"], "week": first["week"], "status": "BORRADOR", "orders": 1}
     ]
+
+
+async def test_sheet_status_filter_fits_and_summary(api):
+    wide = await create_sheet(api, roll_width=133)
+    narrow = await create_sheet(api, roll_width=60)
+    await api.patch(f"/sheets/changeStatus/{narrow['_id']}")
+    assert (await api.get("/sheets/getCounts")).json() == {"todos": 2, "activos": 1, "inactivos": 1}
+    inactive = (await api.get("/sheets/getFilteredSheets", params={"active": "false"})).json()
+    assert [s["roll_width"] for s in inactive] == [60]
+
+    await create_box(api, symbol="A", width="31.5")
+    await create_box(api, symbol="B", width="60", ect="23")
+    fits = (await api.get("/sheets/previewFits", params={"roll_width": 133, "ect": [19, 21]})).json()
+    # 133 - 4 = 129 → 4 salidas de 31.5 (máximo 4), refile 7 cm
+    assert fits == [{"symbol": "A", "client": "DEGASA", "width": 31.5, "ect": 21, "outputs": 4,
+                     "refile": 7.0, "needs_authorization": False}]
+    counts = (await api.get("/sheets/fitCounts")).json()
+    assert counts == {wide["_id"]: 1, narrow["_id"]: 1}  # 60 cm también acepta A (1 salida)
+    summary = (await api.get(f"/sheets/summary/{wide['_id']}")).json()
+    assert [f["symbol"] for f in summary["fits"]] == ["A"]
+    assert summary["week_runs"] == 0
+
+    # La ficha de la caja usa solo rollos activos que la aceptan.
+    result = (await api.get("/selections/filter/A")).json()
+    assert [s["roll_width"] for s in result["valid_sheets"]] == [133]

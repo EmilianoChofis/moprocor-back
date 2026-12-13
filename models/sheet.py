@@ -64,3 +64,23 @@ class Sheet(Document, SheetFields):
                 "available_meters": 0,
             }
         })
+
+
+class SheetFit(BaseModel):
+    """Cómo se aprovecha un rollo con una caja que va sola."""
+
+    symbol: str
+    client: str
+    width: float
+    ect: int
+    outputs: int
+    refile: float
+    needs_authorization: bool
+
+
+class SheetSummary(BaseModel):
+    """Lo que se muestra en la ficha de un rollo."""
+
+    fits: List[SheetFit]
+    week_runs: int
+    week_meters: float
