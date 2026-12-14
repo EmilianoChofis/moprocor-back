@@ -1,4 +1,4 @@
-"""Inicio de sesión, usuarios y bitácora."""
+"""Inicio de sesión (/v1/auth), usuarios (/v1/users) y bitácora (/v1/audit)."""
 
 from datetime import timedelta
 from typing import List, Optional
@@ -16,6 +16,8 @@ from utils import timez
 from utils.security import DUMMY_HASH, create_access_token, hash_password, verify_password
 
 router = APIRouter()
+users = APIRouter()
+audit_log = APIRouter()
 
 # Límite de intentos fallidos por usuario+IP para frenar ataques de fuerza bruta.
 # Se guardan en la base de datos: valen igual con varios procesos o servidores.
@@ -87,13 +89,13 @@ async def me(user: CurrentUser):
     return UserPublic.from_row(user)
 
 
-@router.get("/users", response_model=List[UserPublic])
+@users.get("", response_model=List[UserPublic])
 async def list_users(db: Session, _admin: Admin):
     rows = (await db.scalars(select(UserRow).order_by(UserRow.username))).all()
     return [UserPublic.from_row(u) for u in rows]
 
 
-@router.post("/users", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
+@users.post("", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
 async def create_user(db: Session, admin: Admin, data: UserCreate):
     username = data.username.lower()
     if await db.scalar(select(UserRow).where(UserRow.username == username)):
@@ -111,8 +113,8 @@ async def create_user(db: Session, admin: Admin, data: UserCreate):
     return UserPublic.from_row(user)
 
 
-@router.get("/audit", response_model=List[AuditEntry])
-async def audit_log(
+@audit_log.get("", response_model=List[AuditEntry])
+async def list_audit(
     db: Session,
     _admin: Admin,
     limit: int = Query(100, ge=1, le=500),

@@ -1,4 +1,4 @@
-"""Rutas de láminas."""
+"""Rutas de láminas (rollos): /v1/sheets."""
 
 import uuid
 from typing import Dict, List, Optional
@@ -6,52 +6,40 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Query, status
 
 from api.deps import Editor
+from api.routes.params import PAGE, PAGE_SIZE, SEARCH
 from config.database import Session
+from models.common import Page
 from models.sheet import Sheet, SheetFields, SheetFit, SheetSummary, SheetUpdate
 from services.sheet_service import SheetService
 
 router = APIRouter()
 
 
-@router.get("/getAll", response_model=List[Sheet])
-async def get_sheets(db: Session):
-    return await SheetService.get_all_sheets(db)
-
-
-@router.get("/getById/{sheet_id}", response_model=Sheet)
-async def get_sheet_by_id(db: Session, sheet_id: uuid.UUID):
-    return await SheetService.get_sheet_by_id(db, sheet_id)
-
-
-@router.post("/create", response_model=Sheet, status_code=status.HTTP_201_CREATED)
-async def create_sheet(db: Session, user: Editor, sheet: SheetFields):
-    return await SheetService.create_sheet(db, user, sheet)
-
-
-@router.get("/getFilteredSheets", response_model=List[Sheet])
-async def get_filtered_sheets(
+@router.get("", response_model=Page[Sheet])
+async def list_sheets(
     db: Session,
-    query: str = Query("", max_length=100),
-    page: int = Query(1, ge=1),
+    q: str = SEARCH,
+    page: int = PAGE,
+    page_size: int = PAGE_SIZE,
     active: Optional[bool] = None,
 ):
-    return await SheetService.get_filtered_sheets(db, query, page, active)
+    """Rollos por ancho, con búsqueda (descripción, cajas, números) y filtro de activos."""
+    return await SheetService.list_sheets(db, q, page, page_size, active)
 
 
-@router.get("/getPages", response_model=int)
-async def get_pages(
-    db: Session, query: str = Query("", max_length=100), active: Optional[bool] = None
-):
-    return await SheetService.get_pages(db, query, active)
-
-
-@router.get("/getCounts", response_model=Dict[str, int])
-async def get_counts(db: Session, query: str = Query("", max_length=100)):
+@router.get("/counts", response_model=Dict[str, int])
+async def counts(db: Session, q: str = SEARCH):
     """Rollos en total, activos e inactivos."""
-    return await SheetService.get_counts(db, query)
+    return await SheetService.get_counts(db, q)
 
 
-@router.get("/previewFits", response_model=List[SheetFit])
+@router.get("/fit-counts", response_model=Dict[str, int])
+async def fit_counts(db: Session):
+    """Cuántas cajas caben en cada rollo (id → número de cajas)."""
+    return await SheetService.fit_counts(db)
+
+
+@router.get("/preview-fits", response_model=List[SheetFit])
 async def preview_fits(
     db: Session, roll_width: float = Query(gt=0, le=400), ect: List[int] = Query(min_length=1)
 ):
@@ -59,30 +47,23 @@ async def preview_fits(
     return await SheetService.fits(db, roll_width, ect)
 
 
-@router.get("/fitCounts", response_model=Dict[str, int])
-async def get_fit_counts(db: Session):
-    """Cuántas cajas caben en cada rollo (id → número de cajas)."""
-    return await SheetService.fit_counts(db)
+@router.get("/{sheet_id}", response_model=Sheet)
+async def get_sheet(db: Session, sheet_id: uuid.UUID):
+    return await SheetService.get_sheet_by_id(db, sheet_id)
 
 
-@router.get("/summary/{sheet_id}", response_model=SheetSummary)
-async def get_summary(db: Session, sheet_id: uuid.UUID):
+@router.get("/{sheet_id}/summary", response_model=SheetSummary)
+async def summary(db: Session, sheet_id: uuid.UUID):
     """Cajas que caben en el rollo y su uso en la semana actual."""
     return await SheetService.summary(db, sheet_id)
 
 
-@router.put("/update/{sheet_id}", response_model=Sheet)
+@router.post("", response_model=Sheet, status_code=status.HTTP_201_CREATED)
+async def create_sheet(db: Session, user: Editor, sheet: SheetFields):
+    return await SheetService.create_sheet(db, user, sheet)
+
+
+@router.patch("/{sheet_id}", response_model=Sheet)
 async def update_sheet(db: Session, user: Editor, sheet_id: uuid.UUID, data: SheetUpdate):
+    """Cambio parcial: solo los campos enviados (p. ej. ``{"status": false}`` lo desactiva)."""
     return await SheetService.update_sheet(db, user, sheet_id, data)
-
-
-@router.patch("/changeStatus/{sheet_id}", response_model=Sheet)
-async def change_status(db: Session, user: Editor, sheet_id: uuid.UUID):
-    return await SheetService.change_status(db, user, sheet_id)
-
-
-@router.patch("/updateAvailableMeters/{sheet_id}", response_model=Sheet)
-async def update_available_meters(
-    db: Session, user: Editor, sheet_id: uuid.UUID, meters: int = Query(ge=0)
-):
-    return await SheetService.update_available_meters(db, user, sheet_id, meters)

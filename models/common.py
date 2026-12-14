@@ -1,9 +1,10 @@
 """Tipos comunes de los esquemas de la API."""
 
+import math
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Generic, List, TypeVar
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer
 
@@ -23,6 +24,24 @@ class Schema(BaseModel):
 
 
 class Identified(Schema):
-    """El front identifica cada registro por ``_id`` (texto)."""
+    """Registro con identificador (UUID, en JSON como texto)."""
 
-    id: uuid.UUID = Field(alias="_id")
+    id: uuid.UUID
+
+
+T = TypeVar("T")
+
+
+class Page(BaseModel, Generic[T]):
+    """Una página de resultados de una lista."""
+
+    items: List[T]
+    total: int = Field(description="Cuántos registros hay en total con estos filtros")
+    page: int
+    pages: int
+    page_size: int
+
+    @classmethod
+    def of(cls, items: List[T], total: int, page: int, page_size: int) -> "Page[T]":
+        return cls(items=items, total=total, page=page, page_size=page_size,
+                   pages=math.ceil(total / page_size) if total else 0)

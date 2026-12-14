@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.tables import BoxRow, UserRow
 from models.box import Box, BoxFields
+from models.common import Page
 from repositories.box_repository import BoxRepository
 from services import audit, file_storage
-from utils.query import total_pages
 
 
 def _duplicated(symbol: str) -> HTTPException:
@@ -20,10 +20,6 @@ def _duplicated(symbol: str) -> HTTPException:
 
 class BoxService:
     @staticmethod
-    async def get_all_boxes(db: AsyncSession) -> List[Box]:
-        return [Box.from_row(b) for b in await BoxRepository.get_all(db)]
-
-    @staticmethod
     async def _by_symbol(db: AsyncSession, symbol: str) -> BoxRow:
         box = await BoxRepository.get_by_symbol(db, symbol)
         if not box:
@@ -31,8 +27,19 @@ class BoxService:
         return box
 
     @staticmethod
+    async def _by_id(db: AsyncSession, box_id: uuid.UUID) -> BoxRow:
+        box = await BoxRepository.get_by_id(db, box_id)
+        if not box:
+            raise HTTPException(status_code=404, detail="Caja no encontrada")
+        return box
+
+    @staticmethod
     async def get_box_by_symbol(db: AsyncSession, symbol: str) -> Box:
         return Box.from_row(await BoxService._by_symbol(db, symbol))
+
+    @staticmethod
+    async def get_box(db: AsyncSession, box_id: uuid.UUID) -> Box:
+        return Box.from_row(await BoxService._by_id(db, box_id))
 
     @staticmethod
     async def create_box(
@@ -52,14 +59,12 @@ class BoxService:
         return Box.from_row(box)
 
     @staticmethod
-    async def get_filtered_boxes(
-        db: AsyncSession, query: str, page: int, status: Optional[str] = None
-    ) -> List[Box]:
-        return [Box.from_row(b) for b in await BoxRepository.get_filtered(db, query, page, status)]
-
-    @staticmethod
-    async def get_pages(db: AsyncSession, query: str, status: Optional[str] = None) -> int:
-        return total_pages(await BoxRepository.count(db, query, status))
+    async def list_boxes(
+        db: AsyncSession, query: str, page: int, page_size: int, status: Optional[str] = None
+    ) -> Page[Box]:
+        rows = await BoxRepository.get_filtered(db, query, page, status, page_size)
+        total = await BoxRepository.count(db, query, status)
+        return Page.of([Box.from_row(b) for b in rows], total, page, page_size)
 
     @staticmethod
     async def get_counts(db: AsyncSession, query: str) -> Dict[str, int]:
@@ -74,10 +79,7 @@ class BoxService:
         db: AsyncSession, user: UserRow, box_id: uuid.UUID, fields: BoxFields,
         pdf: Optional[bytes],
     ) -> Box:
-        box = await BoxRepository.get_by_id(db, box_id)
-        if not box:
-            raise HTTPException(status_code=404, detail="Caja no encontrada")
-
+        box = await BoxService._by_id(db, box_id)
         old_symbol = box.symbol
         if fields.symbol != old_symbol and await BoxRepository.get_by_symbol(db, fields.symbol):
             raise _duplicated(fields.symbol)
@@ -99,9 +101,11 @@ class BoxService:
         return Box.from_row(box)
 
     @staticmethod
-    async def change_status(db: AsyncSession, user: UserRow, symbol: str, status: str) -> Box:
-        box = await BoxService._by_symbol(db, symbol)
+    async def change_status(
+        db: AsyncSession, user: UserRow, box_id: uuid.UUID, status: str
+    ) -> Box:
+        box = await BoxService._by_id(db, box_id)
         previous, box.status = box.status, status
-        audit.record(db, user, "cambiar_estado", "caja", box.id, symbol=symbol,
+        audit.record(db, user, "cambiar_estado", "caja", box.id, symbol=box.symbol,
                      before=previous, after=status)
         return Box.from_row(box)

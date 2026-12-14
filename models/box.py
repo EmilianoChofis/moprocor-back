@@ -56,11 +56,11 @@ class BoxFields(BaseModel):
 class Box(Identified, BoxFields):
     """Caja tal como la devuelve la API."""
 
-    pdf_link: str = ""  # nombre del PDF guardado; se descarga en /boxes/pdf/{id}
+    pdf_link: str = ""  # nombre del PDF guardado; se descarga en /v1/boxes/{id}/pdf
 
     model_config = ConfigDict(json_schema_extra={
         "example": {
-            "_id": "0b6f3c1e-2f0a-4a59-9a2b-4c6c1c2f1a10",
+            "id": "0b6f3c1e-2f0a-4a59-9a2b-4c6c1c2f1a10",
             "symbol": "DEG CR CE-10",
             "ect": 21,
             "liner": "KRAFT",

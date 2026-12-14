@@ -1,63 +1,61 @@
-"""Rutas del programa semanal de la corrugadora."""
+"""Rutas del programa semanal de la corrugadora: /v1/programs y /v1/runs."""
 
 import uuid
 from typing import List
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Path
 from pydantic import BaseModel, Field
 
 from api.deps import Editor
 from config.database import Session
-from models.program_planning import OrderRun, ProductionRun, ProgramView, RunStatus
+from models.program_planning import ProductionRun, ProgramView, RunStatus
 from services.program_planning_service import ProgramPlanningService
 
-router = APIRouter()
+programs = APIRouter()
+runs = APIRouter()
 
-YEAR = Query(ge=2000, le=2100)
-WEEK = Query(ge=1, le=53)
+YEAR = Path(ge=2000, le=2100, description="Año ISO")
+WEEK = Path(ge=1, le=53, description="Semana ISO")
 
 
 class ReorderRequest(BaseModel):
     run_keys: List[str] = Field(min_length=1)
 
 
-class RunStatusRequest(BaseModel):
+class RunUpdate(BaseModel):
     status: RunStatus
 
 
-@router.get("/week", response_model=ProgramView)
+@programs.get("/{year}/{week}", response_model=ProgramView)
 async def get_week(db: Session, year: int = YEAR, week: int = WEEK):
+    """El programa de la semana (vacío, sin ``id``, si todavía no se genera)."""
     return await ProgramPlanningService.get_program(db, year, week)
 
 
-@router.get("/order-runs", response_model=List[OrderRun])
-async def order_runs(db: Session, arapack_lot: str = Query(min_length=1, max_length=40)):
-    """En qué corridas (de cualquier semana) está un pedido."""
-    return await ProgramPlanningService.runs_for_order(db, arapack_lot)
-
-
-@router.post("/generate", response_model=ProgramView)
+@programs.post("/{year}/{week}/generate", response_model=ProgramView)
 async def generate(db: Session, user: Editor, year: int = YEAR, week: int = WEEK,
                    force: bool = False):
-    """Genera (o regenera) automáticamente el programa de la semana."""
+    """Genera (o regenera) el programa. Si ya está publicado, hay que mandar ``force=true``."""
     return await ProgramPlanningService.generate(db, user, year, week, force=force)
 
 
-@router.post("/{program_id}/publish", response_model=ProgramView)
+@programs.post("/{program_id}/publish", response_model=ProgramView)
 async def publish(db: Session, user: Editor, program_id: uuid.UUID):
     return await ProgramPlanningService.publish(db, user, program_id)
 
 
-@router.put("/{program_id}/order", response_model=ProgramView)
+@programs.put("/{program_id}/order", response_model=ProgramView)
 async def reorder(db: Session, user: Editor, program_id: uuid.UUID, data: ReorderRequest):
+    """Nuevo orden de las corridas pendientes (todas, por ``run_key``); recalcula horarios."""
     return await ProgramPlanningService.reorder(db, user, program_id, data.run_keys)
 
 
-@router.delete("/{program_id}/runs/{run_key}", response_model=ProgramView)
+@programs.delete("/{program_id}/runs/{run_key}", response_model=ProgramView)
 async def delete_run(db: Session, user: Editor, program_id: uuid.UUID, run_key: str):
     return await ProgramPlanningService.delete_run(db, user, program_id, run_key)
 
 
-@router.patch("/runs/{run_id}/status", response_model=ProductionRun)
-async def set_run_status(db: Session, user: Editor, run_id: uuid.UUID, data: RunStatusRequest):
+@runs.patch("/{run_id}", response_model=ProductionRun)
+async def update_run(db: Session, user: Editor, run_id: uuid.UUID, data: RunUpdate):
+    """Marca un segmento de corrida como producido (o lo revierte) y actualiza las órdenes."""
     return await ProgramPlanningService.set_run_status(db, user, run_id, data.status)

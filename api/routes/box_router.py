@@ -1,19 +1,36 @@
-"""Rutas de cajas."""
+"""Rutas de cajas: /v1/boxes."""
 
 import uuid
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from api.deps import Editor
+from api.routes.params import PAGE, PAGE_SIZE, SEARCH
 from config.database import Session
 from models.box import Box, BoxFields, BoxStatus
+from models.common import Page
+from models.sheet import Sheet
 from repositories.box_repository import BoxRepository
 from services import file_storage
 from services.box_service import BoxService
+from services.selection_service import SelectionService
 
 router = APIRouter()
+
+SYMBOL = Query(min_length=1, max_length=120)
+
+
+class StatusChange(BaseModel):
+    status: BoxStatus
+
+
+class Compatibility(BaseModel):
+    """Con qué se puede combinar una caja y en qué rollos activos se puede correr."""
+
+    valid_box_wildcards: List[Box]
+    valid_sheets: List[Sheet]
 
 
 def _fields_from_form(
@@ -52,47 +69,50 @@ async def _pdf(upload: Optional[UploadFile]) -> Optional[bytes]:
     return await file_storage.read_pdf(upload)
 
 
-@router.get("/getAll", response_model=List[Box])
-async def get_boxes(db: Session):
-    return await BoxService.get_all_boxes(db)
+# ------------------------------------------------------------------ consultas
 
 
-@router.get("/getBySymbol/{symbol:path}", response_model=Box)
-async def get_box_by_symbol(db: Session, symbol: str):
-    return await BoxService.get_box_by_symbol(db, symbol)
-
-
-@router.get("/getFilteredBoxes", response_model=List[Box])
-async def get_filtered_boxes(
+@router.get("", response_model=Page[Box])
+async def list_boxes(
     db: Session,
-    query: str = Query("", max_length=100),
-    page: int = Query(1, ge=1),
+    q: str = SEARCH,
+    page: int = PAGE,
+    page_size: int = PAGE_SIZE,
     box_status: Optional[BoxStatus] = Query(None, alias="status"),
 ):
-    return await BoxService.get_filtered_boxes(db, query, page, box_status)
+    """Cajas por símbolo, con búsqueda (símbolo, cliente, liner, flauta, tipo, ECT) y estado."""
+    return await BoxService.list_boxes(db, q, page, page_size, box_status)
 
 
-@router.get("/getPages", response_model=int)
-async def get_pages(
-    db: Session,
-    query: str = Query("", max_length=100),
-    box_status: Optional[BoxStatus] = Query(None, alias="status"),
-):
-    return await BoxService.get_pages(db, query, box_status)
-
-
-@router.get("/getCounts", response_model=Dict[str, int])
-async def get_counts(db: Session, query: str = Query("", max_length=100)):
+@router.get("/counts", response_model=Dict[str, int])
+async def counts(db: Session, q: str = SEARCH):
     """Cajas por estado (APPROVED, PENDING, OBSOLETE) y en total (todas)."""
-    return await BoxService.get_counts(db, query)
+    return await BoxService.get_counts(db, q)
 
 
-@router.get("/getSymbols", response_model=List[str])
-async def get_symbols(db: Session):
+@router.get("/symbols", response_model=List[str])
+async def symbols(db: Session):
     return await BoxService.get_all_symbols(db)
 
 
-@router.get("/pdf/{box_id}")
+@router.get("/lookup", response_model=Box)
+async def lookup(db: Session, symbol: str = SYMBOL):
+    """Caja por su símbolo."""
+    return await BoxService.get_box_by_symbol(db, symbol)
+
+
+@router.get("/compatibility", response_model=Compatibility)
+async def compatibility(db: Session, symbol: str = SYMBOL):
+    """Comodines compatibles con la caja y rollos activos que la aceptan."""
+    return await SelectionService.filter_by_box_compatibility(db, symbol)
+
+
+@router.get("/{box_id}", response_model=Box)
+async def get_box(db: Session, box_id: uuid.UUID):
+    return await BoxService.get_box(db, box_id)
+
+
+@router.get("/{box_id}/pdf")
 async def get_box_pdf(db: Session, box_id: uuid.UUID):
     box = await BoxRepository.get_by_id(db, box_id)
     pdf = await file_storage.get_pdf(db, box_id) if box else None
@@ -106,7 +126,10 @@ async def get_box_pdf(db: Session, box_id: uuid.UUID):
     )
 
 
-@router.post("/create", response_model=Box, status_code=status.HTTP_201_CREATED)
+# ------------------------------------------------------------------ cambios
+
+
+@router.post("", response_model=Box, status_code=status.HTTP_201_CREATED)
 async def create_box(
     db: Session,
     user: Editor,
@@ -130,6 +153,7 @@ async def create_box(
     box_type: str = Form(...),
     file: Optional[UploadFile] = File(None),
 ):
+    """Alta de caja (formulario multipart, con PDF opcional en ``file``)."""
     fields = _fields_from_form(
         symbol, ect, liner, width, length, flute, treatment, client, crease1, crease2,
         crease3, gcmi_1, gcmi_2, gcmi_3, gcmi_4, weight, box_status, box_type,
@@ -137,7 +161,7 @@ async def create_box(
     return await BoxService.create_box(db, user, fields, await _pdf(file))
 
 
-@router.put("/update/{box_id}", response_model=Box)
+@router.put("/{box_id}", response_model=Box)
 async def update_box(
     db: Session,
     user: Editor,
@@ -160,15 +184,16 @@ async def update_box(
     weight: Optional[float] = Form(None),
     box_status: BoxStatus = Form("PENDING"),
     box_type: str = Form(...),
-    pdf_file: Optional[UploadFile] = File(None),
+    file: Optional[UploadFile] = File(None),
 ):
+    """Edición completa de la caja. Si cambia el símbolo, se propaga a pedidos y láminas."""
     fields = _fields_from_form(
         symbol, ect, liner, width, length, flute, treatment, client, crease1, crease2,
         crease3, gcmi_1, gcmi_2, gcmi_3, gcmi_4, weight, box_status, box_type,
     )
-    return await BoxService.update_box(db, user, box_id, fields, await _pdf(pdf_file))
+    return await BoxService.update_box(db, user, box_id, fields, await _pdf(file))
 
 
-@router.patch("/changeStatus/{symbol:path}", response_model=Box)
-async def change_status(db: Session, user: Editor, symbol: str, box_status: BoxStatus):
-    return await BoxService.change_status(db, user, symbol, box_status)
+@router.patch("/{box_id}/status", response_model=Box)
+async def change_status(db: Session, user: Editor, box_id: uuid.UUID, data: StatusChange):
+    return await BoxService.change_status(db, user, box_id, data.status)

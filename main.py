@@ -10,14 +10,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
 from api.deps import get_current_user
-from api.routes.auth_router import router as auth_router
-from api.routes.box_router import router as box_router
-from api.routes.program_planning_router import router as program_planning_router
-from api.routes.purchase_router import router as purchase_router
-from api.routes.selection_router import router as selection_router
-from api.routes.sheet_router import router as sheet_router
-from config.logging import log_config, logger
+from api.routes import auth_router, box_router, program_planning_router, purchase_router
+from api.routes import selection_router, sheet_router
 from config.database import check_db, close_db
+from config.logging import log_config, logger
 from config.settings import settings
 
 
@@ -76,19 +72,25 @@ def create_application() -> FastAPI:
     async def root():
         return {"message": "Backend is up and running!"}
 
+    @application.get("/v1/health", tags=["Health"])
+    async def health():
+        return {"status": "ok"}
+
     protected = [Depends(get_current_user)]
-    application.include_router(auth_router, prefix="/auth", tags=["Auth"])
-    application.include_router(box_router, prefix="/boxes", tags=["Boxes"], dependencies=protected)
-    application.include_router(sheet_router, prefix="/sheets", tags=["Sheets"], dependencies=protected)
-    application.include_router(
-        purchase_router, prefix="/purchases", tags=["Purchases"], dependencies=protected
-    )
-    application.include_router(
-        program_planning_router, prefix="/program", tags=["Program Planning"], dependencies=protected
-    )
-    application.include_router(
-        selection_router, prefix="/selections", tags=["Selections"], dependencies=protected
-    )
+    v1 = "/v1"
+    application.include_router(auth_router.router, prefix=f"{v1}/auth", tags=["Auth"])
+    application.include_router(auth_router.users, prefix=f"{v1}/users", tags=["Users"])
+    application.include_router(auth_router.audit_log, prefix=f"{v1}/audit", tags=["Audit"])
+    for router, path, tag in (
+        (box_router.router, "boxes", "Boxes"),
+        (sheet_router.router, "sheets", "Sheets"),
+        (purchase_router.router, "orders", "Orders"),
+        (program_planning_router.programs, "programs", "Programs"),
+        (program_planning_router.runs, "runs", "Programs"),
+        (selection_router.router, "selections", "Selections"),
+    ):
+        application.include_router(router, prefix=f"{v1}/{path}", tags=[tag],
+                                   dependencies=protected)
     return application
 
 

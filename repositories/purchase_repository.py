@@ -50,11 +50,6 @@ def _filtered(query: str, view: str, now: datetime):
 
 class PurchaseRepository:
     @staticmethod
-    async def get_all(db: AsyncSession) -> List[PurchaseRow]:
-        stmt = select(PurchaseRow).order_by(PurchaseRow.receipt_date.desc())
-        return list((await db.scalars(stmt)).all())
-
-    @staticmethod
     async def get_by_arapack_lot(
         db: AsyncSession, arapack_lot: str, for_update: bool = False
     ) -> Optional[PurchaseRow]:
@@ -73,7 +68,7 @@ class PurchaseRepository:
     @staticmethod
     async def get_filtered(
         db: AsyncSession, query: str, page: int, view: str = "todas",
-        now: Optional[datetime] = None,
+        now: Optional[datetime] = None, page_size: int = ITEMS_PER_PAGE,
     ) -> List[PurchaseRow]:
         if view in _BY_DELIVERY:
             order = (PurchaseRow.estimated_delivery_date.asc().nulls_last(),
@@ -83,8 +78,8 @@ class PurchaseRepository:
         stmt = (
             _filtered(query, view, now or timez.now())
             .order_by(*order, PurchaseRow.created_at.desc())
-            .offset(offset_for(page))
-            .limit(ITEMS_PER_PAGE)
+            .offset(offset_for(page, page_size))
+            .limit(page_size)
         )
         return list((await db.scalars(stmt)).all())
 
@@ -137,11 +132,6 @@ class PurchaseRepository:
         """Lotes que son solo dígitos (p. ej. 26014), como números."""
         stmt = select(PurchaseRow.arapack_lot).where(PurchaseRow.arapack_lot.regexp_match(r"^\d{1,12}$"))
         return [int(lot) for lot in (await db.scalars(stmt)).all()]
-
-    @staticmethod
-    async def get_null_delivery_dates(db: AsyncSession) -> List[PurchaseRow]:
-        stmt = select(PurchaseRow).where(PurchaseRow.estimated_delivery_date.is_(None))
-        return list((await db.scalars(stmt)).all())
 
     @staticmethod
     async def get_pending_production(db: AsyncSession) -> List[PurchaseRow]:

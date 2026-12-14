@@ -10,13 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from db.tables import BoxRow, RunRow, SheetBoxRow, SheetRow, UserRow
+from models.common import Page
 from models.sheet import Sheet, SheetFields, SheetFit, SheetSummary, SheetUpdate
 from repositories.box_repository import BoxRepository
 from repositories.sheet_repository import SheetRepository
 from scheduling.optimizer import BoxSpec, SheetSpec, single_box_fit
 from services import audit
 from utils import timez
-from utils.query import total_pages
 
 
 def box_spec(box: BoxRow) -> BoxSpec:
@@ -44,10 +44,6 @@ def _links(symbols: List[str]) -> List[SheetBoxRow]:
 
 
 class SheetService:
-    @staticmethod
-    async def get_all_sheets(db: AsyncSession) -> List[Sheet]:
-        return [to_schema(s) for s in await SheetRepository.get_all(db)]
-
     @staticmethod
     async def _get(db: AsyncSession, sheet_id: uuid.UUID) -> SheetRow:
         sheet = await SheetRepository.get_by_id(db, sheet_id)
@@ -84,14 +80,12 @@ class SheetService:
         return to_schema(sheet)
 
     @staticmethod
-    async def get_filtered_sheets(
-        db: AsyncSession, query: str, page: int, active: Optional[bool] = None
-    ) -> List[Sheet]:
-        return [to_schema(s) for s in await SheetRepository.get_filtered(db, query, page, active)]
-
-    @staticmethod
-    async def get_pages(db: AsyncSession, query: str, active: Optional[bool] = None) -> int:
-        return total_pages(await SheetRepository.count(db, query, active))
+    async def list_sheets(
+        db: AsyncSession, query: str, page: int, page_size: int, active: Optional[bool] = None
+    ) -> Page[Sheet]:
+        rows = await SheetRepository.get_filtered(db, query, page, active, page_size)
+        total = await SheetRepository.count(db, query, active)
+        return Page.of([to_schema(s) for s in rows], total, page, page_size)
 
     @staticmethod
     async def get_counts(db: AsyncSession, query: str) -> Dict[str, int]:
@@ -154,37 +148,29 @@ class SheetService:
     async def update_sheet(
         db: AsyncSession, user: UserRow, sheet_id: uuid.UUID, data: SheetUpdate
     ) -> Sheet:
+        """Cambio parcial: solo se aplican los campos enviados (incluye activar/desactivar)."""
         sheet = await SheetService._get(db, sheet_id)
-        changes = data.model_dump(exclude_unset=True, exclude_none=True)
+        requested = data.model_dump(exclude_unset=True, exclude_none=True)
+        if "boxes" in requested:
+            requested["boxes"] = await SheetService._check_boxes(db, requested["boxes"])
+        if "ect" in requested:
+            requested["ect"] = sorted(set(requested["ect"]))
+
+        changes = {}
+        for key, value in requested.items():
+            before = sheet.boxes if key == "boxes" else getattr(sheet, key)
+            if key == "ect":
+                before = list(before)
+            if before != value:
+                changes[key] = [before, value]
         if "boxes" in changes:
-            boxes = await SheetService._check_boxes(db, changes.pop("boxes"))
-            if boxes != sheet.boxes:
-                sheet.box_links.clear()
-                await db.flush()
-                sheet.box_links.extend(_links(boxes))
-                changes["boxes"] = boxes
-        if "ect" in changes:
-            changes["ect"] = sorted(set(changes["ect"]))
-        for key, value in changes.items():
+            sheet.box_links.clear()
+            await db.flush()
+            sheet.box_links.extend(_links(requested["boxes"]))
+        for key in changes:
             if key != "boxes":
-                setattr(sheet, key, value)
+                setattr(sheet, key, requested[key])
         await db.flush()
-        audit.record(db, user, "editar", "lamina", sheet.id, changes=sorted(changes))
-        return to_schema(sheet)
-
-    @staticmethod
-    async def change_status(db: AsyncSession, user: UserRow, sheet_id: uuid.UUID) -> Sheet:
-        sheet = await SheetService._get(db, sheet_id)
-        sheet.status = not sheet.status
-        audit.record(db, user, "cambiar_estado", "lamina", sheet.id, active=sheet.status)
-        return to_schema(sheet)
-
-    @staticmethod
-    async def update_available_meters(
-        db: AsyncSession, user: UserRow, sheet_id: uuid.UUID, meters: int
-    ) -> Sheet:
-        sheet = await SheetService._get(db, sheet_id)
-        previous, sheet.available_meters = sheet.available_meters, meters
-        audit.record(db, user, "metros_disponibles", "lamina", sheet.id,
-                     before=previous, after=meters)
+        if changes:
+            audit.record(db, user, "editar", "lamina", sheet.id, changes=changes)
         return to_schema(sheet)

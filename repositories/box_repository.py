@@ -34,10 +34,6 @@ def _filtered(query: str, status: Optional[str] = None):
 
 class BoxRepository:
     @staticmethod
-    async def get_all(db: AsyncSession) -> List[BoxRow]:
-        return list((await db.scalars(select(BoxRow).order_by(BoxRow.symbol))).all())
-
-    @staticmethod
     async def get_by_symbol(db: AsyncSession, symbol: str) -> Optional[BoxRow]:
         return await db.scalar(select(BoxRow).where(BoxRow.symbol == symbol))
 
@@ -53,13 +49,14 @@ class BoxRepository:
 
     @staticmethod
     async def get_filtered(
-        db: AsyncSession, query: str, page: int, status: Optional[str] = None
+        db: AsyncSession, query: str, page: int, status: Optional[str] = None,
+        page_size: int = ITEMS_PER_PAGE,
     ) -> List[BoxRow]:
         stmt = (
             _filtered(query, status)
             .order_by(BoxRow.symbol)
-            .offset(offset_for(page))
-            .limit(ITEMS_PER_PAGE)
+            .offset(offset_for(page, page_size))
+            .limit(page_size)
         )
         return list((await db.scalars(stmt)).all())
 

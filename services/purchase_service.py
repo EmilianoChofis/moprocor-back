@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.tables import PurchaseRow, ShipmentRow, UserRow
+from models.common import Page
 from models.purchase import (
     DeliveryDate, Purchase, PurchaseCreate, production_status_for, recalculate,
 )
@@ -17,7 +18,6 @@ from repositories.purchase_repository import PurchaseRepository
 from services import audit
 from services.program_planning_service import ProgramPlanningService
 from utils import timez
-from utils.query import total_pages
 
 CLOSED = ("COMPLETADO", "CANCELADO")
 
@@ -54,10 +54,6 @@ def _duplicated(lot: str) -> HTTPException:
 
 class PurchaseService:
     @staticmethod
-    async def get_all_purchases(db: AsyncSession) -> List[Purchase]:
-        return _many(await PurchaseRepository.get_all(db))
-
-    @staticmethod
     async def _get(db: AsyncSession, arapack_lot: str, for_update: bool = False) -> PurchaseRow:
         purchase = await PurchaseRepository.get_by_arapack_lot(db, arapack_lot, for_update)
         if not purchase:
@@ -69,18 +65,13 @@ class PurchaseService:
         return Purchase.from_row(await PurchaseService._get(db, arapack_lot))
 
     @staticmethod
-    async def get_filtered_purchases(
-        db: AsyncSession, query: str, page: int, view: str = "todas"
-    ) -> List[Purchase]:
-        return _many(await PurchaseRepository.get_filtered(db, query, page, view))
-
-    @staticmethod
-    async def get_pending_production(db: AsyncSession) -> List[Purchase]:
-        return _many(await PurchaseRepository.get_pending_production(db))
-
-    @staticmethod
-    async def get_pages(db: AsyncSession, query: str, view: str = "todas") -> int:
-        return total_pages(await PurchaseRepository.count(db, query, view))
+    async def list_purchases(
+        db: AsyncSession, query: str, page: int, page_size: int, view: str = "todas"
+    ) -> Page[Purchase]:
+        now = timez.now()
+        rows = await PurchaseRepository.get_filtered(db, query, page, view, now, page_size)
+        total = await PurchaseRepository.count(db, query, view, now)
+        return Page.of(_many(rows), total, page, page_size)
 
     @staticmethod
     async def get_counts(db: AsyncSession, query: str) -> Dict[str, int]:
@@ -200,10 +191,6 @@ class PurchaseService:
         return Purchase.from_row(purchase)
 
     @staticmethod
-    async def get_null_delivery_dates(db: AsyncSession) -> List[Purchase]:
-        return _many(await PurchaseRepository.get_null_delivery_dates(db))
-
-    @staticmethod
     async def create_shipping(
         db: AsyncSession, user: UserRow, arapack_lot: str, shipping: DeliveryDate
     ) -> Purchase:
@@ -242,16 +229,17 @@ class PurchaseService:
         return Purchase.from_row(purchase)
 
     @staticmethod
-    async def get_monthly_invoice(db: AsyncSession, now: Optional[datetime] = None) -> float:
+    async def month_stats(db: AsyncSession, now: Optional[datetime] = None) -> dict:
+        """Facturación (con IVA) y kilos de los pedidos recibidos este mes, sin cancelados."""
         start, end = _month_range(now or timez.now())
-        total = await PurchaseRepository.sum_between(db, PurchaseRow.total_invoice, start, end)
-        return float(total.quantize(Decimal("0.01")))
-
-    @staticmethod
-    async def get_monthly_kilograms(db: AsyncSession, now: Optional[datetime] = None) -> float:
-        start, end = _month_range(now or timez.now())
-        total = await PurchaseRepository.sum_between(db, PurchaseRow.total_kilograms, start, end)
-        return round(float(total), 3)
+        invoice = await PurchaseRepository.sum_between(db, PurchaseRow.total_invoice, start, end)
+        kilograms = await PurchaseRepository.sum_between(db, PurchaseRow.total_kilograms, start, end)
+        return {
+            "year": start.year,
+            "month": start.month,
+            "invoice": invoice.quantize(Decimal("0.01")),
+            "kilograms": round(float(kilograms), 3),
+        }
 
     @staticmethod
     async def get_backorders(db: AsyncSession, now: Optional[datetime] = None) -> List[dict]:

@@ -47,8 +47,25 @@ necesitan PostgreSQL arriba.
 - Fechas en `timestamptz`; la API responde en hora de la planta (`TIMEZONE`), p. ej.
   `2026-12-14T08:30:00-06:00`. Dinero en `numeric` (sin errores de redondeo).
 - Los PDF de las cajas se guardan en la base (entran en los respaldos).
-- Bitácora de cambios en `audit_log`; los administradores la consultan en `GET /auth/audit`.
+- Bitácora de cambios en `audit_log`; los administradores la consultan en `GET /v1/audit`.
 - `scripts/migrate_from_mongo.py`: migración única desde la versión anterior en MongoDB.
+
+## API (v1)
+
+Todo vive bajo `/v1` (la documentación interactiva está en `/docs`). Cada registro trae `id` (UUID);
+las órdenes se identifican por su lote. Las listas devuelven
+`{items, total, page, pages, page_size}` y aceptan `q` (búsqueda literal), `page` y `page_size`
+(10 por defecto, hasta 1000).
+
+| Recurso | Rutas |
+|---|---|
+| Sesión | `POST /v1/auth/login`, `GET /v1/auth/me` |
+| Usuarios y bitácora (admin) | `GET/POST /v1/users`, `GET /v1/audit` |
+| Cajas | `GET/POST /v1/boxes` (alta multipart), `GET/PUT /v1/boxes/{id}`, `PATCH /v1/boxes/{id}/status`, `GET /v1/boxes/{id}/pdf`, `GET /v1/boxes/counts`, `/symbols`, `/lookup?symbol=`, `/compatibility?symbol=` |
+| Láminas | `GET/POST /v1/sheets`, `GET/PATCH /v1/sheets/{id}` (parcial; `{"status": false}` desactiva), `GET /v1/sheets/{id}/summary`, `/counts`, `/fit-counts`, `/preview-fits` |
+| Órdenes | `GET/POST /v1/orders?view=`, `GET/PATCH /v1/orders/{lote}` (fecha y/o cantidad), `PATCH /v1/orders/{lote}/status`, `POST /v1/orders/{lote}/shipments`, `POST /v1/orders/{lote}/shipments/{n}/complete`, `GET /v1/orders/{lote}/runs`, `/counts`, `/defaults`, `/recent`, `/backorders`, `/stats/month` |
+| Programa | `GET /v1/programs/{año}/{semana}`, `POST …/generate?force=`, `POST /v1/programs/{id}/publish`, `PUT /v1/programs/{id}/order`, `DELETE /v1/programs/{id}/runs/{run_key}`, `PATCH /v1/runs/{id}` |
+| Selecciones | `GET/PUT /v1/selections/sheets`, `GET/PUT /v1/selections/wildcards` |
 
 ## Estructura
 
@@ -57,7 +74,7 @@ necesitan PostgreSQL arriba.
 | `scheduling/optimizer.py` | Reglas de combinación, refile, puntaje y secuencia de corridas (sin base de datos) |
 | `scheduling/timeline.py` | Calendario: turnos, cambios de rollo y lo que no cabe en la semana |
 | `services/program_planning_service.py` | Genera, reordena, publica y marca corridas producidas |
-| `api/routes/` | Endpoints; todos requieren JWT salvo `/auth/login` |
+| `api/routes/` | Endpoints bajo `/v1`; todos requieren JWT salvo `/v1/auth/login` y `/v1/health` |
 | `api/deps.py` | Usuario actual y roles (`Editor` = admin/planner, `Admin`) |
 | `db/tables.py` | Tablas de PostgreSQL (SQLAlchemy) |
 | `migrations/` | Migraciones de Alembic |

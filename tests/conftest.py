@@ -78,7 +78,7 @@ async def anon(db):
 
 
 async def _login(client: httpx.AsyncClient, username: str) -> httpx.AsyncClient:
-    response = await client.post("/auth/login", json={"username": username, "password": PASSWORD})
+    response = await client.post("/v1/auth/login", json={"username": username, "password": PASSWORD})
     assert response.status_code == 200, response.text
     client.headers["Authorization"] = f"Bearer {response.json()['access_token']}"
     return client

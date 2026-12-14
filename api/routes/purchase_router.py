@@ -1,23 +1,35 @@
-"""Rutas de pedidos."""
+"""Rutas de órdenes de compra (pedidos): /v1/orders. Cada orden se identifica por su lote."""
 
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Path, Query, status
 from pydantic import BaseModel, Field
 
 from api.deps import Editor
+from api.routes.params import PAGE, PAGE_SIZE, SEARCH
 from config.database import Session
-from models.common import LocalDateTime
+from models.common import LocalDateTime, Money, Page
+from models.program_planning import OrderRun
 from models.purchase import DeliveryDate, Purchase, PurchaseCreate, PurchaseStatus
 from repositories.purchase_repository import PurchaseView
+from services.program_planning_service import ProgramPlanningService
 from services.purchase_service import PurchaseService
 
 router = APIRouter()
 
+LOT = Path(min_length=1, max_length=40, description="Lote Arapack de la orden")
+SYMBOL = Query(min_length=1, max_length=120)
 
-class UpdateDeliveryInfo(BaseModel):
-    new_delivery_date: Optional[LocalDateTime] = None
-    new_quantity: Optional[int] = Field(default=None, gt=0)
+
+class OrderUpdate(BaseModel):
+    """Nueva fecha de entrega y/o nueva cantidad (al menos una)."""
+
+    estimated_delivery_date: Optional[LocalDateTime] = None
+    quantity: Optional[int] = Field(default=None, gt=0)
+
+
+class StatusChange(BaseModel):
+    status: PurchaseStatus
 
 
 class LastOrder(BaseModel):
@@ -33,34 +45,6 @@ class OrderDefaults(BaseModel):
     last_order: Optional[LastOrder] = None
 
 
-class Backorder(BaseModel):
-    arapack_lot: str
-    estimated_delivery_date: Optional[LocalDateTime] = None
-    quantity: int = 0
-    missing_quantity: int = 0
-    delivery_delay_days: int = 0
-
-
-@router.get("/getAll", response_model=List[Purchase])
-async def get_purchases(db: Session):
-    return await PurchaseService.get_all_purchases(db)
-
-
-@router.get("/getByArapackLot", response_model=Purchase)
-async def get_purchase_by_lot(db: Session, arapack_lot: str = Query(min_length=1, max_length=40)):
-    return await PurchaseService.get_purchase_by_arapack_lot(db, arapack_lot)
-
-
-@router.get("/getFilteredPurchases", response_model=List[Purchase])
-async def get_filtered_purchases(
-    db: Session,
-    query: str = Query("", max_length=100),
-    page: int = Query(1, ge=1),
-    view: PurchaseView = "todas",
-):
-    return await PurchaseService.get_filtered_purchases(db, query, page, view)
-
-
 class RecentOrder(BaseModel):
     order_number: str
     arapack_lot: str
@@ -69,86 +53,110 @@ class RecentOrder(BaseModel):
     status: PurchaseStatus
 
 
-@router.get("/recentBySymbol", response_model=List[RecentOrder])
-async def recent_by_symbol(
+class Backorder(BaseModel):
+    arapack_lot: str
+    estimated_delivery_date: Optional[LocalDateTime] = None
+    quantity: int = 0
+    missing_quantity: int = 0
+    delivery_delay_days: int = 0
+
+
+class MonthStats(BaseModel):
+    year: int
+    month: int
+    invoice: Money = Field(description="Facturación con IVA de las órdenes recibidas en el mes")
+    kilograms: float
+
+
+# ------------------------------------------------------------------ consultas
+
+
+@router.get("", response_model=Page[Purchase])
+async def list_orders(
     db: Session,
-    symbol: str = Query(..., min_length=1, max_length=120), limit: int = Query(3, ge=1, le=20)
+    q: str = SEARCH,
+    page: int = PAGE,
+    page_size: int = PAGE_SIZE,
+    view: PurchaseView = "todas",
 ):
-    """Las últimas órdenes de una caja, de la más reciente a la más antigua."""
-    return await PurchaseService.recent_by_symbol(db, symbol, limit)
+    """Órdenes por vista (activas, retrasadas, semana, completadas, canceladas, todas).
+
+    Las vistas de órdenes vivas van por la entrega más próxima; el resto, por recepción.
+    """
+    return await PurchaseService.list_purchases(db, q, page, page_size, view)
 
 
-@router.get("/orderDefaults", response_model=OrderDefaults)
-async def order_defaults(db: Session, symbol: str = Query("", max_length=120)):
+@router.get("/counts", response_model=Dict[str, int])
+async def counts(db: Session, q: str = SEARCH):
+    """Cuántas órdenes hay en cada vista (respetando la búsqueda)."""
+    return await PurchaseService.get_counts(db, q)
+
+
+@router.get("/defaults", response_model=OrderDefaults)
+async def defaults(db: Session, symbol: str = Query("", max_length=120)):
     """Sugerencias para capturar una orden: siguiente lote y la última orden de la caja."""
     return await PurchaseService.order_defaults(db, symbol)
 
 
-@router.get("/getFilterPurchasesByStatus", response_model=List[Purchase])
-async def get_pending_production(db: Session):
-    """Pedidos abiertos con producción pendiente, ordenados por fecha de entrega."""
-    return await PurchaseService.get_pending_production(db)
+@router.get("/recent", response_model=List[RecentOrder])
+async def recent(db: Session, symbol: str = SYMBOL, limit: int = Query(3, ge=1, le=20)):
+    """Las últimas órdenes de una caja, de la más reciente a la más antigua."""
+    return await PurchaseService.recent_by_symbol(db, symbol, limit)
 
 
-@router.get("/getPages", response_model=int)
-async def get_pages(
-    db: Session, query: str = Query("", max_length=100), view: PurchaseView = "todas"
-):
-    return await PurchaseService.get_pages(db, query, view)
-
-
-@router.get("/getCounts", response_model=Dict[str, int])
-async def get_counts(db: Session, query: str = Query("", max_length=100)):
-    """Cuántas órdenes hay en cada vista de la lista (activas, retrasadas, …)."""
-    return await PurchaseService.get_counts(db, query)
-
-
-@router.post("/create", response_model=Purchase, status_code=status.HTTP_201_CREATED)
-async def create_purchase(db: Session, user: Editor, purchase: PurchaseCreate):
-    return await PurchaseService.create_purchase(db, user, purchase)
-
-
-@router.patch("/update_delivery_date/{arapack_lot}", response_model=Purchase)
-async def update_delivery_date(
-    db: Session, user: Editor, arapack_lot: str, update_data: UpdateDeliveryInfo
-):
-    return await PurchaseService.update_delivery_info(
-        db, user, arapack_lot, update_data.new_delivery_date, update_data.new_quantity
-    )
-
-
-@router.get("/getNullDeliveryDates", response_model=List[Purchase])
-async def get_null_delivery_dates(db: Session):
-    return await PurchaseService.get_null_delivery_dates(db)
-
-
-@router.patch("/createShipping/{arapack_lot}", response_model=Purchase)
-async def create_shipping(db: Session, user: Editor, arapack_lot: str, shipping: DeliveryDate):
-    return await PurchaseService.create_shipping(db, user, arapack_lot, shipping)
-
-
-@router.patch("/completeShipping/{arapack_lot}", response_model=Purchase)
-async def complete_shipping(
-    db: Session, user: Editor, arapack_lot: str, index: int = Query(ge=0)
-):
-    return await PurchaseService.complete_shipping(db, user, arapack_lot, index)
-
-
-@router.get("/getMonthlyInvoice", response_model=float)
-async def get_monthly_invoice(db: Session):
-    return await PurchaseService.get_monthly_invoice(db)
-
-
-@router.get("/getBackorders", response_model=List[Backorder])
-async def get_backorders(db: Session):
+@router.get("/backorders", response_model=List[Backorder])
+async def backorders(db: Session):
+    """Órdenes con la entrega vencida y piezas sin enviar."""
     return await PurchaseService.get_backorders(db)
 
 
-@router.get("/getMonthlyKilograms", response_model=float)
-async def get_monthly_kilograms(db: Session):
-    return await PurchaseService.get_monthly_kilograms(db)
+@router.get("/stats/month", response_model=MonthStats)
+async def month_stats(db: Session):
+    """Facturación y kilos del mes en curso (hora de la planta)."""
+    return await PurchaseService.month_stats(db)
 
 
-@router.patch("/changeStatus/{arapack_lot}", response_model=Purchase)
-async def change_status(db: Session, user: Editor, arapack_lot: str, new_status: PurchaseStatus):
-    return await PurchaseService.change_status(db, user, arapack_lot, new_status)
+@router.get("/{lot}", response_model=Purchase)
+async def get_order(db: Session, lot: str = LOT):
+    return await PurchaseService.get_purchase_by_arapack_lot(db, lot)
+
+
+@router.get("/{lot}/runs", response_model=List[OrderRun])
+async def order_runs(db: Session, lot: str = LOT):
+    """En qué corridas (de cualquier semana) está la orden."""
+    return await ProgramPlanningService.runs_for_order(db, lot)
+
+
+# ------------------------------------------------------------------ cambios
+
+
+@router.post("", response_model=Purchase, status_code=status.HTTP_201_CREATED)
+async def create_order(db: Session, user: Editor, data: PurchaseCreate):
+    return await PurchaseService.create_purchase(db, user, data)
+
+
+@router.patch("/{lot}", response_model=Purchase)
+async def update_order(db: Session, user: Editor, data: OrderUpdate, lot: str = LOT):
+    """Cambia la fecha de entrega y/o la cantidad. Marca como desactualizados sus programas."""
+    return await PurchaseService.update_delivery_info(
+        db, user, lot, data.estimated_delivery_date, data.quantity
+    )
+
+
+@router.patch("/{lot}/status", response_model=Purchase)
+async def change_status(db: Session, user: Editor, data: StatusChange, lot: str = LOT):
+    return await PurchaseService.change_status(db, user, lot, data.status)
+
+
+@router.post("/{lot}/shipments", response_model=Purchase, status_code=status.HTTP_201_CREATED)
+async def create_shipment(db: Session, user: Editor, shipment: DeliveryDate, lot: str = LOT):
+    return await PurchaseService.create_shipping(db, user, lot, shipment)
+
+
+@router.post("/{lot}/shipments/{index}/complete", response_model=Purchase)
+async def complete_shipment(
+    db: Session, user: Editor, lot: str = LOT, index: int = Path(ge=0)
+):
+    """Marca el envío ``index`` (0 = el primero) como entregado."""
+    return await PurchaseService.complete_shipping(db, user, lot, index)
+

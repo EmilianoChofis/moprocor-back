@@ -61,13 +61,14 @@ class SheetRepository:
 
     @staticmethod
     async def get_filtered(
-        db: AsyncSession, query: str, page: int, active: Optional[bool] = None
+        db: AsyncSession, query: str, page: int, active: Optional[bool] = None,
+        page_size: int = ITEMS_PER_PAGE,
     ) -> List[SheetRow]:
         stmt = (
             _filtered(query, active)
             .order_by(SheetRow.roll_width, SheetRow.created_at)
-            .offset(offset_for(page))
-            .limit(ITEMS_PER_PAGE)
+            .offset(offset_for(page, page_size))
+            .limit(page_size)
         )
         return list((await db.scalars(stmt)).all())
 

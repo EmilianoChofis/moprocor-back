@@ -44,7 +44,7 @@ class Sheet(Identified, SheetFields):
 
     model_config = ConfigDict(json_schema_extra={
         "example": {
-            "_id": "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "id": "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
             "roll_width": 133,
             "p1": 110,
             "p2": 110,
