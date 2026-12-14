@@ -1,10 +1,10 @@
-"""Modelo de caja (diseño/ficha técnica)."""
+"""Esquemas de caja (diseño/ficha técnica)."""
 
 from typing import Literal, Optional
 
-import pymongo
-from beanie import Document, Indexed
-from pydantic import ConfigDict, BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from models.common import Identified
 
 BoxStatus = Literal["APPROVED", "OBSOLETE", "PENDING"]
 
@@ -43,33 +43,45 @@ class BoxFields(BaseModel):
     status: BoxStatus = "PENDING"
     type: str = Field(min_length=1, max_length=40)
 
+    def columns(self) -> dict:
+        """Los campos como columnas de la tabla ``boxes``."""
+        data = self.model_dump(exclude={"creases", "inks"})
+        data.update(
+            crease_r1=self.creases.r1, crease_r2=self.creases.r2, crease_r3=self.creases.r3,
+            **self.inks.model_dump(),
+        )
+        return data
 
-# pylint: disable=too-many-ancestors
-class Box(Document, BoxFields):
-    """Caja guardada en MongoDB."""
 
-    symbol: Indexed(str, unique=True)  # type: ignore[valid-type]
-    pdf_link: str = ""  # nombre del archivo PDF guardado en el servidor
+class Box(Identified, BoxFields):
+    """Caja tal como la devuelve la API."""
 
-    class Settings:
-        name = "boxes"
-        indexes = [
-            [("client", pymongo.ASCENDING)],
-            [("ect", pymongo.ASCENDING), ("flute", pymongo.ASCENDING)],
-        ]
+    pdf_link: str = ""  # nombre del PDF guardado; se descarga en /boxes/pdf/{id}
 
     model_config = ConfigDict(json_schema_extra={
-            "example": {
-                "symbol": "DEG CR CE-10",
-                "ect": 21,
-                "liner": "KRAFT",
-                "width": 55.8,
-                "length": 150.3,
-                "flute": "C",
-                "treatment": False,
-                "client": "DEGASA",
-                "creases": {"r1": 10, "r2": 10, "r3": 10},
-                "status": "APPROVED",
-                "type": "CRR",
-            }
-        })
+        "example": {
+            "_id": "0b6f3c1e-2f0a-4a59-9a2b-4c6c1c2f1a10",
+            "symbol": "DEG CR CE-10",
+            "ect": 21,
+            "liner": "KRAFT",
+            "width": 55.8,
+            "length": 150.3,
+            "flute": "C",
+            "treatment": False,
+            "client": "DEGASA",
+            "creases": {"r1": 10, "r2": 10, "r3": 10},
+            "status": "APPROVED",
+            "type": "CRR",
+        }
+    })
+
+    @classmethod
+    def from_row(cls, row) -> "Box":
+        return cls(
+            id=row.id, symbol=row.symbol, ect=row.ect, liner=row.liner, width=row.width,
+            length=row.length, flute=row.flute, treatment=row.treatment, client=row.client,
+            creases=Crease(r1=row.crease_r1, r2=row.crease_r2, r3=row.crease_r3),
+            inks=Ink(gcmi_1=row.gcmi_1, gcmi_2=row.gcmi_2, gcmi_3=row.gcmi_3,
+                     gcmi_4=row.gcmi_4),
+            weight=row.weight, status=row.status, type=row.type, pdf_link=row.pdf_link,
+        )

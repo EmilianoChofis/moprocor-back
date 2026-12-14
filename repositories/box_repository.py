@@ -1,73 +1,86 @@
 """Consultas de cajas."""
 
+import uuid
 from typing import Dict, List, Optional
 
-from beanie import PydanticObjectId
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.box import Box, BoxStatus
-from utils.query import ITEMS_PER_PAGE, offset_for, text_search
+from db.tables import BOX_STATUSES, BoxRow
+from utils.query import ITEMS_PER_PAGE, count_of, clean_query, offset_for, text_search
 
-SEARCH_FIELDS = ("symbol", "liner", "flute", "client", "status", "type")
-
-
-BOX_STATUSES: tuple = ("APPROVED", "PENDING", "OBSOLETE")
+SEARCH_COLUMNS = (BoxRow.symbol, BoxRow.liner, BoxRow.flute, BoxRow.client, BoxRow.status,
+                  BoxRow.type)
 
 
-def _filter(query: str, status: Optional[BoxStatus] = None) -> dict:
-    filters = text_search(query, SEARCH_FIELDS)
-    if query.strip().isdigit():
-        # El ECT es numérico: se busca por igualdad en lugar de regex.
-        filters.setdefault("$or", []).append({"ect": int(query.strip())})
+def _search(query: str):
+    """Condición de búsqueda; el ECT es numérico y se busca por igualdad."""
+    condition = text_search(query, SEARCH_COLUMNS)
+    query = clean_query(query)
+    if condition is not None and query.isdigit():
+        condition = condition | (BoxRow.ect == int(query))
+    return condition
+
+
+def _filtered(query: str, status: Optional[str] = None):
+    stmt = select(BoxRow)
+    condition = _search(query)
+    if condition is not None:
+        stmt = stmt.where(condition)
     if status:
-        filters = {"$and": [filters, {"status": status}]} if filters else {"status": status}
-    return filters
+        stmt = stmt.where(BoxRow.status == status)
+    return stmt
 
 
 class BoxRepository:
     @staticmethod
-    async def get_all() -> List[Box]:
-        return await Box.find_all().sort("symbol").to_list()
+    async def get_all(db: AsyncSession) -> List[BoxRow]:
+        return list((await db.scalars(select(BoxRow).order_by(BoxRow.symbol))).all())
 
     @staticmethod
-    async def get_by_symbol(symbol: str) -> Optional[Box]:
-        return await Box.find_one(Box.symbol == symbol)
+    async def get_by_symbol(db: AsyncSession, symbol: str) -> Optional[BoxRow]:
+        return await db.scalar(select(BoxRow).where(BoxRow.symbol == symbol))
 
     @staticmethod
-    async def get_by_symbols(symbols: List[str]) -> List[Box]:
+    async def get_by_symbols(db: AsyncSession, symbols: List[str]) -> List[BoxRow]:
         if not symbols:
             return []
-        return await Box.find({"symbol": {"$in": symbols}}).to_list()
+        return list((await db.scalars(select(BoxRow).where(BoxRow.symbol.in_(symbols)))).all())
 
     @staticmethod
-    async def get_by_id(box_id: PydanticObjectId) -> Optional[Box]:
-        return await Box.get(box_id)
+    async def get_by_id(db: AsyncSession, box_id: uuid.UUID) -> Optional[BoxRow]:
+        return await db.get(BoxRow, box_id)
 
     @staticmethod
-    async def create(box: Box) -> Box:
-        return await box.insert()
-
-    @staticmethod
-    async def get_filtered(query: str, page: int, status: Optional[BoxStatus] = None) -> List[Box]:
-        return (
-            await Box.find(_filter(query, status))
-            .sort("symbol")
-            .skip(offset_for(page))
+    async def get_filtered(
+        db: AsyncSession, query: str, page: int, status: Optional[str] = None
+    ) -> List[BoxRow]:
+        stmt = (
+            _filtered(query, status)
+            .order_by(BoxRow.symbol)
+            .offset(offset_for(page))
             .limit(ITEMS_PER_PAGE)
-            .to_list()
         )
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def count(query: str, status: Optional[BoxStatus] = None) -> int:
-        return await Box.find(_filter(query, status)).count()
+    async def count(db: AsyncSession, query: str, status: Optional[str] = None) -> int:
+        stmt = count_of(_filtered(query, status))
+        return await db.scalar(stmt) or 0
 
     @staticmethod
-    async def counts(query: str) -> Dict[str, int]:
-        """Cuántas cajas hay por estado (y en total) para la búsqueda."""
-        result = {"todas": await BoxRepository.count(query)}
-        for status in BOX_STATUSES:
-            result[status] = await BoxRepository.count(query, status)
-        return result
+    async def counts(db: AsyncSession, query: str) -> Dict[str, int]:
+        """Cuántas cajas hay por estado (y en total) para la búsqueda, en una sola consulta."""
+        columns = [func.count().label("todas")] + [
+            func.count().filter(BoxRow.status == s).label(s) for s in BOX_STATUSES
+        ]
+        stmt = select(*columns).select_from(BoxRow)
+        condition = _search(query)
+        if condition is not None:
+            stmt = stmt.where(condition)
+        row = (await db.execute(stmt)).one()
+        return dict(row._mapping)
 
     @staticmethod
-    async def get_all_symbols() -> List[str]:
-        return sorted(await Box.distinct("symbol"))
+    async def get_all_symbols(db: AsyncSession) -> List[str]:
+        return list((await db.scalars(select(BoxRow.symbol).order_by(BoxRow.symbol))).all())

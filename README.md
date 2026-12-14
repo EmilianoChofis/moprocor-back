@@ -1,22 +1,24 @@
 # moprocor-back
 
-API de Arapack (FastAPI + MongoDB): cajas, láminas, pedidos y el **programa semanal de la
+API de Arapack (FastAPI + PostgreSQL): cajas, láminas, pedidos y el **programa semanal de la
 corrugadora**, que arma un optimizador determinista para combinar pedidos compatibles con el
 menor refile posible.
 
 ## Requisitos
 
 - Python 3.12
-- MongoDB 7+ en `localhost:27017`. En esta máquina hay uno portable y aislado en
-  `E:\Develop\mongodb-local` (`powershell -File E:\Develop\mongodb-local\start.ps1`).
+- PostgreSQL 15+ (con la extensión `pg_trgm`, incluida en PostgreSQL). En esta máquina hay uno
+  portable y aislado en `E:\Develop\postgres-local` (`powershell -File E:\Develop\postgres-local\start.ps1`;
+  ver su README para respaldos).
 
 ## Arranque
 
 ```bash
 python -m venv .venv
 .venv/Scripts/pip install -r requirements.txt   # Linux/Mac: .venv/bin/pip
-cp .env.example .env                            # define JWT_SECRET (32+ caracteres)
+cp .env.example .env                            # DATABASE_URL y JWT_SECRET (32+ caracteres)
 
+alembic upgrade head                # crea o actualiza las tablas
 python -m scripts.seed --reset      # datos de ejemplo (14 cajas, 6 láminas, 30 pedidos)
 python -m scripts.create_user admin --role admin   # pide la contraseña (roles: admin/planner/viewer)
 uvicorn main:app --host 127.0.0.1 --port 8000
@@ -30,7 +32,23 @@ Documentación interactiva: http://127.0.0.1:8000/docs
 python -m pytest -q
 ```
 
-Usan la base `moprocor_test` (se borra en cada corrida); necesitan MongoDB arriba.
+Usan la base `moprocor_test` del mismo servidor (se recrea con las migraciones en cada corrida);
+necesitan PostgreSQL arriba.
+
+## Base de datos
+
+- Tablas en `db/tables.py`; cambios de esquema con Alembic:
+  `alembic revision --autogenerate -m "descripción"` y luego `alembic upgrade head`.
+- Integridad en la base: pedidos, láminas, comodines y corridas apuntan a cajas y pedidos que
+  existen (llaves foráneas). Renombrar una caja se propaga solo (`ON UPDATE CASCADE`).
+- Cada petición es una transacción: si algo falla, no queda nada a medias.
+- Generar, reordenar, publicar y marcar corridas toman un lock de PostgreSQL
+  (`pg_advisory_xact_lock`), así que es seguro con varios procesos o servidores.
+- Fechas en `timestamptz`; la API responde en hora de la planta (`TIMEZONE`), p. ej.
+  `2026-12-14T08:30:00-06:00`. Dinero en `numeric` (sin errores de redondeo).
+- Los PDF de las cajas se guardan en la base (entran en los respaldos).
+- Bitácora de cambios en `audit_log`; los administradores la consultan en `GET /auth/audit`.
+- `scripts/migrate_from_mongo.py`: migración única desde la versión anterior en MongoDB.
 
 ## Estructura
 
@@ -40,7 +58,10 @@ Usan la base `moprocor_test` (se borra en cada corrida); necesitan MongoDB arrib
 | `scheduling/timeline.py` | Calendario: turnos, cambios de rollo y lo que no cabe en la semana |
 | `services/program_planning_service.py` | Genera, reordena, publica y marca corridas producidas |
 | `api/routes/` | Endpoints; todos requieren JWT salvo `/auth/login` |
-| `api/deps.py` | Usuario actual y roles (`CanEdit` = admin/planner, `AdminOnly`) |
+| `api/deps.py` | Usuario actual y roles (`Editor` = admin/planner, `Admin`) |
+| `db/tables.py` | Tablas de PostgreSQL (SQLAlchemy) |
+| `migrations/` | Migraciones de Alembic |
+| `models/` | Esquemas de la API (Pydantic) |
 | `config/settings.py` | Toda la configuración (variables de entorno) |
 
 ## Reglas del optimizador

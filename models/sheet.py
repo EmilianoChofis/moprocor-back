@@ -1,10 +1,10 @@
-"""Modelo de lámina / rollo de la corrugadora."""
+"""Esquemas de lámina / rollo de la corrugadora."""
 
 from typing import List, Optional
 
-import pymongo
-from beanie import Document
-from pydantic import ConfigDict, BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from models.common import Identified
 
 
 class SheetFields(BaseModel):
@@ -39,31 +39,25 @@ class SheetUpdate(BaseModel):
     available_meters: Optional[int] = Field(default=None, ge=0)
 
 
-class Sheet(Document, SheetFields):
-    """Lámina guardada en MongoDB."""
-
-    class Settings:
-        name = "sheets"
-        indexes = [
-            [("status", pymongo.ASCENDING)],
-            [("roll_width", pymongo.ASCENDING)],
-        ]
+class Sheet(Identified, SheetFields):
+    """Lámina tal como la devuelve la API."""
 
     model_config = ConfigDict(json_schema_extra={
-            "example": {
-                "roll_width": 133,
-                "p1": 110,
-                "p2": 110,
-                "p3": 110,
-                "ect": [19, 21],
-                "grams": 389,
-                "description": "Kraft 133",
-                "boxes": ["DEG CR CE-10"],
-                "speed": 80,
-                "status": True,
-                "available_meters": 0,
-            }
-        })
+        "example": {
+            "_id": "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "roll_width": 133,
+            "p1": 110,
+            "p2": 110,
+            "p3": 110,
+            "ect": [19, 21],
+            "grams": 389,
+            "description": "Kraft 133",
+            "boxes": ["DEG CR CE-10"],
+            "speed": 80,
+            "status": True,
+            "available_meters": 0,
+        }
+    })
 
 
 class SheetFit(BaseModel):

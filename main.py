@@ -7,6 +7,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 
 from api.deps import get_current_user
 from api.routes.auth_router import router as auth_router
@@ -16,7 +17,7 @@ from api.routes.purchase_router import router as purchase_router
 from api.routes.selection_router import router as selection_router
 from api.routes.sheet_router import router as sheet_router
 from config.logging import log_config, logger
-from config.mongodb import close_db, init_db
+from config.database import check_db, close_db
 from config.settings import settings
 
 
@@ -27,16 +28,16 @@ async def lifespan(_app: FastAPI):
             "JWT_SECRET no está configurado o es muy corto (mínimo 32 caracteres). "
             "Genera uno con: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
         )
-    await init_db()
+    await check_db()
     yield
-    close_db()
+    await close_db()
 
 
 def create_application() -> FastAPI:
     application = FastAPI(
         title="Moprocor API",
         description="API de programación de la corrugadora (Arapack)",
-        version="2.0.0",
+        version="3.0.0",
         lifespan=lifespan,
     )
 
@@ -55,6 +56,15 @@ def create_application() -> FastAPI:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @application.exception_handler(IntegrityError)
+    async def integrity(_request: Request, exc: IntegrityError):
+        # La base de datos rechazó el cambio (duplicado o referencia a algo que no existe).
+        logger.warning("Integridad: %s", exc.orig)
+        return JSONResponse(
+            status_code=409,
+            content={"detail": "El cambio contradice datos existentes (duplicado o referencia inválida)"},
+        )
 
     @application.exception_handler(Exception)
     async def unhandled(_request: Request, exc: Exception):

@@ -1,13 +1,19 @@
 """Consultas de pedidos."""
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Dict, List, Literal, Optional, get_args
 
-from models.purchase import Purchase
-from utils.query import ITEMS_PER_PAGE, offset_for, text_search
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-SEARCH_FIELDS = ("symbol", "order_number", "client", "arapack_lot", "status")
-CLOSED_STATUSES = ["COMPLETADO", "CANCELADO"]
+from db.tables import PurchaseRow
+from utils import timez
+from utils.query import ITEMS_PER_PAGE, count_of, offset_for, text_search
+
+SEARCH_COLUMNS = (PurchaseRow.symbol, PurchaseRow.order_number, PurchaseRow.client,
+                  PurchaseRow.arapack_lot, PurchaseRow.status)
+CLOSED_STATUSES = ("COMPLETADO", "CANCELADO")
 
 # Vistas de la lista de órdenes (los botones de filtro de la pantalla).
 PurchaseView = Literal["activas", "retrasadas", "semana", "completadas", "canceladas", "todas"]
@@ -16,130 +22,161 @@ PURCHASE_VIEWS: tuple[str, ...] = get_args(PurchaseView)
 _BY_DELIVERY = {"activas", "retrasadas", "semana"}
 
 
-def view_filter(view: str, now: datetime) -> dict:
-    """Filtro de Mongo para una vista. "Retrasadas" y "semana" se cuentan por día, no por hora."""
-    today = datetime(now.year, now.month, now.day)
-    active = {"status": {"$nin": CLOSED_STATUSES}}
+def view_filter(view: str, now: datetime):
+    """Condición de una vista. "Retrasadas" y "semana" se cuentan por día local, no por hora."""
+    today = timez.local_midnight(timez.to_local(now).date())
+    active = PurchaseRow.status.not_in(CLOSED_STATUSES)
+    delivery = PurchaseRow.estimated_delivery_date
     if view == "activas":
         return active
     if view == "retrasadas":
-        return {**active, "estimated_delivery_date": {"$lt": today}}
+        return and_(active, delivery < today)
     if view == "semana":
-        return {**active, "estimated_delivery_date": {"$gte": today, "$lt": today + timedelta(days=8)}}
+        return and_(active, delivery >= today, delivery < today + timedelta(days=8))
     if view == "completadas":
-        return {"status": "COMPLETADO"}
+        return PurchaseRow.status == "COMPLETADO"
     if view == "canceladas":
-        return {"status": "CANCELADO"}
-    return {}
+        return PurchaseRow.status == "CANCELADO"
+    return None
 
 
-def _list_filter(query: str, view: str, now: datetime) -> dict:
-    parts = [f for f in (text_search(query, SEARCH_FIELDS), view_filter(view, now)) if f]
-    return {"$and": parts} if len(parts) > 1 else (parts[0] if parts else {})
+def _filtered(query: str, view: str, now: datetime):
+    stmt = select(PurchaseRow)
+    for condition in (text_search(query, SEARCH_COLUMNS), view_filter(view, now)):
+        if condition is not None:
+            stmt = stmt.where(condition)
+    return stmt
 
 
 class PurchaseRepository:
     @staticmethod
-    async def get_all() -> List[Purchase]:
-        return await Purchase.find_all().sort("-receipt_date").to_list()
+    async def get_all(db: AsyncSession) -> List[PurchaseRow]:
+        stmt = select(PurchaseRow).order_by(PurchaseRow.receipt_date.desc())
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def get_by_arapack_lot(arapack_lot: str) -> Optional[Purchase]:
-        return await Purchase.find_one(Purchase.arapack_lot == arapack_lot)
+    async def get_by_arapack_lot(
+        db: AsyncSession, arapack_lot: str, for_update: bool = False
+    ) -> Optional[PurchaseRow]:
+        stmt = select(PurchaseRow).where(PurchaseRow.arapack_lot == arapack_lot)
+        if for_update:
+            stmt = stmt.with_for_update()
+        return await db.scalar(stmt)
 
     @staticmethod
-    async def create(purchase: Purchase) -> Purchase:
-        return await purchase.insert()
+    async def get_by_lots(db: AsyncSession, lots: List[str]) -> List[PurchaseRow]:
+        if not lots:
+            return []
+        stmt = select(PurchaseRow).where(PurchaseRow.arapack_lot.in_(lots))
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
     async def get_filtered(
-        query: str, page: int, view: str = "todas", now: Optional[datetime] = None
-    ) -> List[Purchase]:
-        sort = ("+estimated_delivery_date", "-receipt_date") if view in _BY_DELIVERY else ("-receipt_date",)
-        return (
-            await Purchase.find(_list_filter(query, view, now or datetime.now()))
-            .sort(*sort)
-            .skip(offset_for(page))
+        db: AsyncSession, query: str, page: int, view: str = "todas",
+        now: Optional[datetime] = None,
+    ) -> List[PurchaseRow]:
+        if view in _BY_DELIVERY:
+            order = (PurchaseRow.estimated_delivery_date.asc().nulls_last(),
+                     PurchaseRow.receipt_date.desc())
+        else:
+            order = (PurchaseRow.receipt_date.desc(),)
+        stmt = (
+            _filtered(query, view, now or timez.now())
+            .order_by(*order, PurchaseRow.created_at.desc())
+            .offset(offset_for(page))
             .limit(ITEMS_PER_PAGE)
-            .to_list()
         )
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def count(query: str, view: str = "todas", now: Optional[datetime] = None) -> int:
-        return await Purchase.find(_list_filter(query, view, now or datetime.now())).count()
+    async def count(
+        db: AsyncSession, query: str, view: str = "todas", now: Optional[datetime] = None
+    ) -> int:
+        stmt = count_of(_filtered(query, view, now or timez.now()))
+        return await db.scalar(stmt) or 0
 
     @staticmethod
-    async def counts(query: str, now: Optional[datetime] = None) -> Dict[str, int]:
-        """Cuántas órdenes hay en cada vista (respetando la búsqueda)."""
-        now = now or datetime.now()
-        return {view: await PurchaseRepository.count(query, view, now) for view in PURCHASE_VIEWS}
+    async def counts(db: AsyncSession, query: str, now: Optional[datetime] = None) -> Dict[str, int]:
+        """Cuántas órdenes hay en cada vista (respetando la búsqueda), en una sola consulta."""
+        now = now or timez.now()
+        columns = []
+        for view in PURCHASE_VIEWS:
+            condition = view_filter(view, now)
+            count = func.count() if condition is None else func.count().filter(condition)
+            columns.append(count.label(view))
+        stmt = select(*columns).select_from(PurchaseRow)
+        search = text_search(query, SEARCH_COLUMNS)
+        if search is not None:
+            stmt = stmt.where(search)
+        return dict((await db.execute(stmt)).one()._mapping)
 
     @staticmethod
-    async def last_by_symbol(symbol: str) -> Optional[Purchase]:
+    async def last_by_symbol(db: AsyncSession, symbol: str) -> Optional[PurchaseRow]:
         """La orden más reciente (no cancelada) de una caja."""
-        return await Purchase.find(
-            {"symbol": symbol, "status": {"$ne": "CANCELADO"}}
-        ).sort("-receipt_date", "-created_at").first_or_none()
+        stmt = (
+            select(PurchaseRow)
+            .where(PurchaseRow.symbol == symbol, PurchaseRow.status != "CANCELADO")
+            .order_by(PurchaseRow.receipt_date.desc(), PurchaseRow.created_at.desc())
+            .limit(1)
+        )
+        return await db.scalar(stmt)
 
     @staticmethod
-    async def recent_by_symbol(symbol: str, limit: int) -> List[Purchase]:
+    async def recent_by_symbol(db: AsyncSession, symbol: str, limit: int) -> List[PurchaseRow]:
         """Las órdenes más recientes de una caja (incluye canceladas)."""
-        return await Purchase.find({"symbol": symbol}).sort(
-            "-receipt_date", "-created_at"
-        ).limit(limit).to_list()
+        stmt = (
+            select(PurchaseRow)
+            .where(PurchaseRow.symbol == symbol)
+            .order_by(PurchaseRow.receipt_date.desc(), PurchaseRow.created_at.desc())
+            .limit(limit)
+        )
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def numeric_lots() -> List[int]:
+    async def numeric_lots(db: AsyncSession) -> List[int]:
         """Lotes que son solo dígitos (p. ej. 26014), como números."""
-        docs = await Purchase.get_motor_collection().find(
-            {"arapack_lot": {"$regex": r"^\d{1,12}$"}}, {"arapack_lot": 1, "_id": 0}
-        ).to_list(None)
-        return [int(d["arapack_lot"]) for d in docs]
+        stmt = select(PurchaseRow.arapack_lot).where(PurchaseRow.arapack_lot.regexp_match(r"^\d{1,12}$"))
+        return [int(lot) for lot in (await db.scalars(stmt)).all()]
 
     @staticmethod
-    async def get_null_delivery_dates() -> List[Purchase]:
-        return await Purchase.find({"estimated_delivery_date": None}).to_list()
+    async def get_null_delivery_dates(db: AsyncSession) -> List[PurchaseRow]:
+        stmt = select(PurchaseRow).where(PurchaseRow.estimated_delivery_date.is_(None))
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def get_pending_production() -> List[Purchase]:
+    async def get_pending_production(db: AsyncSession) -> List[PurchaseRow]:
         """Pedidos abiertos a los que todavía les falta producción."""
-        return (
-            await Purchase.find(
-                {
-                    "status": {"$nin": CLOSED_STATUSES},
-                    "production_status": {"$in": ["PENDIENTE", "PARCIAL"]},
-                }
+        stmt = (
+            select(PurchaseRow)
+            .where(
+                PurchaseRow.status.not_in(CLOSED_STATUSES),
+                PurchaseRow.production_status.in_(("PENDIENTE", "PARCIAL")),
             )
-            .sort("estimated_delivery_date")
-            .to_list()
+            .order_by(PurchaseRow.estimated_delivery_date.asc().nulls_last(),
+                      PurchaseRow.arapack_lot)
         )
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def get_backorders(now: datetime) -> List[Purchase]:
+    async def get_backorders(db: AsyncSession, now: datetime) -> List[PurchaseRow]:
         """Pedidos con fecha de entrega vencida y piezas sin embarcar."""
-        return (
-            await Purchase.find(
-                {
-                    "status": {"$nin": CLOSED_STATUSES},
-                    "estimated_delivery_date": {"$lt": now},
-                    "missing_quantity": {"$gt": 0},
-                }
+        stmt = (
+            select(PurchaseRow)
+            .where(
+                PurchaseRow.status.not_in(CLOSED_STATUSES),
+                PurchaseRow.estimated_delivery_date < now,
+                PurchaseRow.missing_quantity > 0,
             )
-            .sort("estimated_delivery_date")
-            .to_list()
+            .order_by(PurchaseRow.estimated_delivery_date)
         )
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def sum_between(field: str, start: datetime, end: datetime) -> float:
-        """Suma ``field`` de los pedidos recibidos en [start, end), sin cancelados."""
-        pipeline = [
-            {
-                "$match": {
-                    "receipt_date": {"$gte": start, "$lt": end},
-                    "status": {"$ne": "CANCELADO"},
-                }
-            },
-            {"$group": {"_id": None, "total": {"$sum": f"${field}"}}},
-        ]
-        result = await Purchase.aggregate(pipeline).to_list()
-        return float(result[0]["total"]) if result else 0.0
+    async def sum_between(db: AsyncSession, column, start: datetime, end: datetime) -> Decimal:
+        """Suma ``column`` de los pedidos recibidos en [start, end), sin cancelados."""
+        stmt = select(func.coalesce(func.sum(column), 0)).where(
+            PurchaseRow.receipt_date >= start,
+            PurchaseRow.receipt_date < end,
+            PurchaseRow.status != "CANCELADO",
+        )
+        return Decimal(str(await db.scalar(stmt)))

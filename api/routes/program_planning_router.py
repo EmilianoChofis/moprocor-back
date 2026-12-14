@@ -1,12 +1,13 @@
 """Rutas del programa semanal de la corrugadora."""
 
+import uuid
 from typing import List
 
-from beanie import PydanticObjectId
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
-from api.deps import CanEdit
+from api.deps import Editor
+from config.database import Session
 from models.program_planning import OrderRun, ProductionRun, ProgramView, RunStatus
 from services.program_planning_service import ProgramPlanningService
 
@@ -25,37 +26,38 @@ class RunStatusRequest(BaseModel):
 
 
 @router.get("/week", response_model=ProgramView)
-async def get_week(year: int = YEAR, week: int = WEEK):
-    return await ProgramPlanningService.get_program(year, week)
+async def get_week(db: Session, year: int = YEAR, week: int = WEEK):
+    return await ProgramPlanningService.get_program(db, year, week)
 
 
 @router.get("/order-runs", response_model=List[OrderRun])
-async def order_runs(arapack_lot: str = Query(min_length=1, max_length=40)):
+async def order_runs(db: Session, arapack_lot: str = Query(min_length=1, max_length=40)):
     """En qué corridas (de cualquier semana) está un pedido."""
-    return await ProgramPlanningService.runs_for_order(arapack_lot)
+    return await ProgramPlanningService.runs_for_order(db, arapack_lot)
 
 
-@router.post("/generate", response_model=ProgramView, dependencies=[CanEdit])
-async def generate(year: int = YEAR, week: int = WEEK, force: bool = False):
+@router.post("/generate", response_model=ProgramView)
+async def generate(db: Session, user: Editor, year: int = YEAR, week: int = WEEK,
+                   force: bool = False):
     """Genera (o regenera) automáticamente el programa de la semana."""
-    return await ProgramPlanningService.generate(year, week, force=force)
+    return await ProgramPlanningService.generate(db, user, year, week, force=force)
 
 
-@router.post("/{program_id}/publish", response_model=ProgramView, dependencies=[CanEdit])
-async def publish(program_id: PydanticObjectId):
-    return await ProgramPlanningService.publish(program_id)
+@router.post("/{program_id}/publish", response_model=ProgramView)
+async def publish(db: Session, user: Editor, program_id: uuid.UUID):
+    return await ProgramPlanningService.publish(db, user, program_id)
 
 
-@router.put("/{program_id}/order", response_model=ProgramView, dependencies=[CanEdit])
-async def reorder(program_id: PydanticObjectId, data: ReorderRequest):
-    return await ProgramPlanningService.reorder(program_id, data.run_keys)
+@router.put("/{program_id}/order", response_model=ProgramView)
+async def reorder(db: Session, user: Editor, program_id: uuid.UUID, data: ReorderRequest):
+    return await ProgramPlanningService.reorder(db, user, program_id, data.run_keys)
 
 
-@router.delete("/{program_id}/runs/{run_key}", response_model=ProgramView, dependencies=[CanEdit])
-async def delete_run(program_id: PydanticObjectId, run_key: str):
-    return await ProgramPlanningService.delete_run(program_id, run_key)
+@router.delete("/{program_id}/runs/{run_key}", response_model=ProgramView)
+async def delete_run(db: Session, user: Editor, program_id: uuid.UUID, run_key: str):
+    return await ProgramPlanningService.delete_run(db, user, program_id, run_key)
 
 
-@router.patch("/runs/{run_id}/status", response_model=ProductionRun, dependencies=[CanEdit])
-async def set_run_status(run_id: PydanticObjectId, data: RunStatusRequest):
-    return await ProgramPlanningService.set_run_status(run_id, data.status)
+@router.patch("/runs/{run_id}/status", response_model=ProductionRun)
+async def set_run_status(db: Session, user: Editor, run_id: uuid.UUID, data: RunStatusRequest):
+    return await ProgramPlanningService.set_run_status(db, user, run_id, data.status)

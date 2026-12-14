@@ -1,29 +1,16 @@
-"""Modelo de usuario para la autenticación."""
+"""Esquemas de usuario, autenticación y bitácora."""
 
-from datetime import datetime
-from typing import Literal
+import uuid
+from typing import Any, Literal, Optional
 
-from beanie import Document, Indexed
 from pydantic import BaseModel, Field
+
+from models.common import LocalDateTime, Schema
 
 Role = Literal["admin", "planner", "viewer"]
 
 
-class User(Document):
-    """Usuario del sistema. La contraseña se guarda solo como hash bcrypt."""
-
-    username: Indexed(str, unique=True)  # type: ignore[valid-type]
-    full_name: str = ""
-    password_hash: str
-    role: Role = "planner"
-    active: bool = True
-    created_at: datetime = Field(default_factory=datetime.now)
-
-    class Settings:
-        name = "users"
-
-
-class UserPublic(BaseModel):
+class UserPublic(Schema):
     """Datos del usuario que se pueden devolver por la API."""
 
     id: str
@@ -32,9 +19,26 @@ class UserPublic(BaseModel):
     role: Role
     active: bool
 
+    @classmethod
+    def from_row(cls, row) -> "UserPublic":
+        return cls(id=str(row.id), username=row.username, full_name=row.full_name,
+                   role=row.role, active=row.active)
+
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=60, pattern=r"^[a-zA-Z0-9_.@-]+$")
     full_name: str = Field(default="", max_length=120)
     password: str = Field(min_length=8, max_length=128)
     role: Role = "planner"
+
+
+class AuditEntry(Schema):
+    """Un registro de la bitácora."""
+
+    at: LocalDateTime
+    user_id: Optional[uuid.UUID] = None
+    username: str
+    action: str
+    entity: str
+    entity_id: str
+    details: dict[str, Any] = Field(default_factory=dict)

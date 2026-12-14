@@ -1,64 +1,88 @@
 """Consultas de láminas."""
 
+import uuid
 from typing import Dict, List, Optional
 
-from beanie import PydanticObjectId
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.sheet import Sheet
-from utils.query import ITEMS_PER_PAGE, offset_for, text_search
+from db.tables import SheetBoxRow, SheetRow
+from utils.query import ITEMS_PER_PAGE, count_of, clean_query, like_pattern, offset_for
 
-NUMERIC_FIELDS = ("roll_width", "ect", "p1", "p2", "p3", "grams", "speed")
+NUMERIC_COLUMNS = (SheetRow.roll_width, SheetRow.p1, SheetRow.p2, SheetRow.p3, SheetRow.grams,
+                   SheetRow.speed)
 
 
-def _filter(query: str, active: Optional[bool] = None) -> dict:
-    query = (query or "").strip()
-    filters = text_search(query, ("description", "boxes"))
+def _search(query: str):
+    query = clean_query(query)
+    if not query:
+        return None
+    pattern = like_pattern(query)
+    conditions = [
+        SheetRow.description.ilike(pattern, escape="\\"),
+        SheetRow.id.in_(
+            select(SheetBoxRow.sheet_id).where(SheetBoxRow.box_symbol.ilike(pattern, escape="\\"))
+        ),
+    ]
     if query.isdigit():
         number = int(query)
-        filters.setdefault("$or", []).extend({field: number} for field in NUMERIC_FIELDS)
+        conditions += [column == number for column in NUMERIC_COLUMNS]
+        conditions.append(SheetRow.ect.any(number))
+    return or_(*conditions)
+
+
+def _filtered(query: str, active: Optional[bool] = None):
+    stmt = select(SheetRow)
+    condition = _search(query)
+    if condition is not None:
+        stmt = stmt.where(condition)
     if active is not None:
-        filters = {"$and": [filters, {"status": active}]} if filters else {"status": active}
-    return filters
+        stmt = stmt.where(SheetRow.status == active)
+    return stmt
 
 
 class SheetRepository:
     @staticmethod
-    async def get_all(active_only: bool = False) -> List[Sheet]:
-        filters = {"status": True} if active_only else {}
-        return await Sheet.find(filters).sort("roll_width").to_list()
+    async def get_all(db: AsyncSession, active_only: bool = False) -> List[SheetRow]:
+        stmt = select(SheetRow).order_by(SheetRow.roll_width, SheetRow.created_at)
+        if active_only:
+            stmt = stmt.where(SheetRow.status.is_(True))
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def get_by_id(sheet_id: PydanticObjectId) -> Optional[Sheet]:
-        return await Sheet.get(sheet_id)
+    async def get_by_id(db: AsyncSession, sheet_id: uuid.UUID) -> Optional[SheetRow]:
+        return await db.get(SheetRow, sheet_id)
 
     @staticmethod
-    async def get_by_ids(sheet_ids: List[PydanticObjectId]) -> List[Sheet]:
+    async def get_by_ids(db: AsyncSession, sheet_ids: List[uuid.UUID]) -> List[SheetRow]:
         if not sheet_ids:
             return []
-        return await Sheet.find({"_id": {"$in": sheet_ids}}).to_list()
+        return list((await db.scalars(select(SheetRow).where(SheetRow.id.in_(sheet_ids)))).all())
 
     @staticmethod
-    async def create(sheet: Sheet) -> Sheet:
-        return await sheet.insert()
-
-    @staticmethod
-    async def get_filtered(query: str, page: int, active: Optional[bool] = None) -> List[Sheet]:
-        return (
-            await Sheet.find(_filter(query, active))
-            .sort("roll_width")
-            .skip(offset_for(page))
+    async def get_filtered(
+        db: AsyncSession, query: str, page: int, active: Optional[bool] = None
+    ) -> List[SheetRow]:
+        stmt = (
+            _filtered(query, active)
+            .order_by(SheetRow.roll_width, SheetRow.created_at)
+            .offset(offset_for(page))
             .limit(ITEMS_PER_PAGE)
-            .to_list()
         )
+        return list((await db.scalars(stmt)).all())
 
     @staticmethod
-    async def count(query: str, active: Optional[bool] = None) -> int:
-        return await Sheet.find(_filter(query, active)).count()
+    async def count(db: AsyncSession, query: str, active: Optional[bool] = None) -> int:
+        return await db.scalar(count_of(_filtered(query, active))) or 0
 
     @staticmethod
-    async def counts(query: str) -> Dict[str, int]:
-        return {
-            "todos": await SheetRepository.count(query),
-            "activos": await SheetRepository.count(query, True),
-            "inactivos": await SheetRepository.count(query, False),
-        }
+    async def counts(db: AsyncSession, query: str) -> Dict[str, int]:
+        stmt = select(
+            func.count().label("todos"),
+            func.count().filter(SheetRow.status.is_(True)).label("activos"),
+            func.count().filter(SheetRow.status.is_(False)).label("inactivos"),
+        ).select_from(SheetRow)
+        condition = _search(query)
+        if condition is not None:
+            stmt = stmt.where(condition)
+        return dict((await db.execute(stmt)).one()._mapping)

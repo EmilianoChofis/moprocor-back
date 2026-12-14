@@ -22,8 +22,14 @@ def _time(value: str) -> time:
 class Settings:
     """Valores de configuración. Todos tienen un valor por defecto seguro salvo JWT_SECRET."""
 
-    mongodb_url: str = os.getenv("MONGODB_URL", "mongodb://localhost:27017")
-    mongodb_db_name: str = os.getenv("MONGODB_DB_NAME", "moprocor")
+    # PostgreSQL, p. ej. postgresql+asyncpg://usuario:contraseña@localhost:5432/moprocor
+    database_url: str = os.getenv(
+        "DATABASE_URL", "postgresql+asyncpg://moprocor@localhost:5432/moprocor"
+    )
+    db_pool_size: int = int(os.getenv("DB_POOL_SIZE", "10"))
+
+    # Zona horaria de la planta: horarios de turno, "hoy", semanas y fechas de entrega.
+    timezone: str = os.getenv("TIMEZONE", "America/Mexico_City")
 
     # Autenticación
     jwt_secret: str = os.getenv("JWT_SECRET", "")
@@ -35,8 +41,7 @@ class Settings:
         default_factory=lambda: _list(os.getenv("CORS_ORIGINS", "http://localhost:3000"))
     )
 
-    # Archivos PDF de las cajas
-    files_path: str = os.getenv("FILES_PATH", "files")
+    # PDF de las cajas (se guardan en la base de datos)
     max_pdf_bytes: int = int(os.getenv("MAX_PDF_MB", "10")) * 1024 * 1024
 
     # Reglas de la corrugadora

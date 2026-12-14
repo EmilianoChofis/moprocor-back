@@ -63,13 +63,13 @@ async def test_invalid_token_is_rejected(anon):
 
 
 async def test_login_wrong_password_and_lockout(anon, users):
-    auth_router._failed.clear()
     for _ in range(auth_router.MAX_FAILED_ATTEMPTS):
         response = await anon.post("/auth/login", json={"username": "admin", "password": "mala"})
         assert response.status_code == 401
-    response = await anon.post("/auth/login", json={"username": "admin", "password": "mala"})
+    # Bloqueado aunque ahora la contraseña sea la correcta (el conteo vive en la base).
+    response = await anon.post("/auth/login", json={"username": "admin",
+                                                   "password": "contraseña-segura"})
     assert response.status_code == 429
-    auth_router._failed.clear()
 
 
 async def test_viewer_cannot_modify(viewer):

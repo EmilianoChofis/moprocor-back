@@ -1,112 +1,107 @@
 """Lógica de negocio de cajas."""
 
+import uuid
 from typing import Dict, List, Optional
 
-from beanie import PydanticObjectId
-from fastapi import HTTPException, UploadFile
-from pymongo.errors import DuplicateKeyError
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.box import Box, BoxFields, BoxStatus
-from models.purchase import Purchase
-from models.selection import BoxWildcardList
-from models.sheet import Sheet
+from db.tables import BoxRow, UserRow
+from models.box import Box, BoxFields
 from repositories.box_repository import BoxRepository
-from services import file_storage
+from services import audit, file_storage
 from utils.query import total_pages
+
+
+def _duplicated(symbol: str) -> HTTPException:
+    return HTTPException(status_code=409, detail=f"Ya existe una caja con el símbolo {symbol}")
 
 
 class BoxService:
     @staticmethod
-    async def get_all_boxes() -> List[Box]:
-        return await BoxRepository.get_all()
+    async def get_all_boxes(db: AsyncSession) -> List[Box]:
+        return [Box.from_row(b) for b in await BoxRepository.get_all(db)]
 
     @staticmethod
-    async def get_box_by_symbol(symbol: str) -> Box:
-        box = await BoxRepository.get_by_symbol(symbol)
+    async def _by_symbol(db: AsyncSession, symbol: str) -> BoxRow:
+        box = await BoxRepository.get_by_symbol(db, symbol)
         if not box:
             raise HTTPException(status_code=404, detail=f"No se encontró la caja {symbol}")
         return box
 
     @staticmethod
-    async def create_box(fields: BoxFields, pdf_file: Optional[UploadFile]) -> Box:
-        if await BoxRepository.get_by_symbol(fields.symbol):
-            raise HTTPException(
-                status_code=409, detail=f"Ya existe una caja con el símbolo {fields.symbol}"
-            )
-        pdf_name = await file_storage.save_pdf(pdf_file) if pdf_file else ""
-        box = Box(**fields.model_dump(), pdf_link=pdf_name)
+    async def get_box_by_symbol(db: AsyncSession, symbol: str) -> Box:
+        return Box.from_row(await BoxService._by_symbol(db, symbol))
+
+    @staticmethod
+    async def create_box(
+        db: AsyncSession, user: UserRow, fields: BoxFields, pdf: Optional[bytes]
+    ) -> Box:
+        if await BoxRepository.get_by_symbol(db, fields.symbol):
+            raise _duplicated(fields.symbol)
+        box = BoxRow(**fields.columns())
+        db.add(box)
         try:
-            return await BoxRepository.create(box)
-        except DuplicateKeyError:
-            file_storage.delete_pdf(pdf_name)
-            raise HTTPException(
-                status_code=409, detail=f"Ya existe una caja con el símbolo {fields.symbol}"
-            ) from None
+            await db.flush()
+        except IntegrityError:
+            raise _duplicated(fields.symbol) from None
+        if pdf:
+            box.pdf_link = await file_storage.store_pdf(db, box.id, pdf)
+        audit.record(db, user, "crear", "caja", box.id, symbol=box.symbol)
+        return Box.from_row(box)
 
     @staticmethod
     async def get_filtered_boxes(
-        query: str, page: int, status: Optional[BoxStatus] = None
+        db: AsyncSession, query: str, page: int, status: Optional[str] = None
     ) -> List[Box]:
-        return await BoxRepository.get_filtered(query, page, status)
+        return [Box.from_row(b) for b in await BoxRepository.get_filtered(db, query, page, status)]
 
     @staticmethod
-    async def get_pages(query: str, status: Optional[BoxStatus] = None) -> int:
-        return total_pages(await BoxRepository.count(query, status))
+    async def get_pages(db: AsyncSession, query: str, status: Optional[str] = None) -> int:
+        return total_pages(await BoxRepository.count(db, query, status))
 
     @staticmethod
-    async def get_counts(query: str) -> Dict[str, int]:
-        return await BoxRepository.counts(query)
+    async def get_counts(db: AsyncSession, query: str) -> Dict[str, int]:
+        return await BoxRepository.counts(db, query)
 
     @staticmethod
-    async def get_all_symbols() -> List[str]:
-        return await BoxRepository.get_all_symbols()
+    async def get_all_symbols(db: AsyncSession) -> List[str]:
+        return await BoxRepository.get_all_symbols(db)
 
     @staticmethod
     async def update_box(
-        box_id: PydanticObjectId, fields: BoxFields, pdf_file: Optional[UploadFile]
+        db: AsyncSession, user: UserRow, box_id: uuid.UUID, fields: BoxFields,
+        pdf: Optional[bytes],
     ) -> Box:
-        box = await BoxRepository.get_by_id(box_id)
+        box = await BoxRepository.get_by_id(db, box_id)
         if not box:
             raise HTTPException(status_code=404, detail="Caja no encontrada")
 
         old_symbol = box.symbol
-        if fields.symbol != old_symbol and await BoxRepository.get_by_symbol(fields.symbol):
-            raise HTTPException(
-                status_code=409, detail=f"Ya existe una caja con el símbolo {fields.symbol}"
-            )
+        if fields.symbol != old_symbol and await BoxRepository.get_by_symbol(db, fields.symbol):
+            raise _duplicated(fields.symbol)
 
-        old_pdf = box.pdf_link
-        if pdf_file:
-            box.pdf_link = await file_storage.save_pdf(pdf_file)
-
-        for key, value in fields.model_dump().items():
+        changes = {k: v for k, v in fields.columns().items() if getattr(box, k) != v}
+        for key, value in changes.items():
             setattr(box, key, value)
-        await box.save()
-
-        if pdf_file and old_pdf:
-            file_storage.delete_pdf(old_pdf)
-        if old_symbol != box.symbol:
-            await BoxService._rename_references(old_symbol, box.symbol)
-        return box
-
-    @staticmethod
-    async def _rename_references(old: str, new: str) -> None:
-        """Mantiene consistentes los pedidos, láminas y comodines que usan el símbolo."""
-        await Purchase.get_motor_collection().update_many(
-            {"symbol": old}, {"$set": {"symbol": new}}
-        )
-        await Sheet.get_motor_collection().update_many(
-            {"boxes": old}, {"$set": {"boxes.$[s]": new}}, array_filters=[{"s": old}]
-        )
-        await BoxWildcardList.get_motor_collection().update_many(
-            {"box_symbols": old},
-            {"$set": {"box_symbols.$[s]": new}},
-            array_filters=[{"s": old}],
-        )
+        if pdf:
+            box.pdf_link = await file_storage.store_pdf(db, box.id, pdf)
+        try:
+            # Si cambió el símbolo, PostgreSQL lo propaga a pedidos, láminas y
+            # comodines (ON UPDATE CASCADE) dentro de esta misma transacción.
+            await db.flush()
+        except IntegrityError:
+            raise _duplicated(fields.symbol) from None
+        audit.record(db, user, "editar", "caja", box.id, symbol=box.symbol,
+                     changes=sorted(changes), pdf=bool(pdf),
+                     **({"old_symbol": old_symbol} if old_symbol != box.symbol else {}))
+        return Box.from_row(box)
 
     @staticmethod
-    async def change_status(symbol: str, status: BoxStatus) -> Box:
-        box = await BoxService.get_box_by_symbol(symbol)
-        box.status = status
-        await box.save()
-        return box
+    async def change_status(db: AsyncSession, user: UserRow, symbol: str, status: str) -> Box:
+        box = await BoxService._by_symbol(db, symbol)
+        previous, box.status = box.status, status
+        audit.record(db, user, "cambiar_estado", "caja", box.id, symbol=symbol,
+                     before=previous, after=status)
+        return Box.from_row(box)

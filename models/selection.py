@@ -1,43 +1,18 @@
-"""
-Models for Sheet selection and Box wildcard lists.
-"""
+"""Esquemas de rollos seleccionados y cajas comodín."""
 
-from datetime import datetime
-from typing import List, Optional
+import uuid
+from typing import List
 
-from pydantic import ConfigDict
-from beanie import Document, PydanticObjectId
+from pydantic import BaseModel
 
 
-class SheetsSelection(Document):
-    """Model for storing selected sheets for current work."""
+class SheetsSelection(BaseModel):
+    """Rollos seleccionados para el trabajo actual."""
 
-    sheet_ids: List[PydanticObjectId]  # List of selected Sheet IDs
-
-    class Settings:
-        """Settings for the SheetsSelection model."""
-
-        name = "sheets_selections"
-
-    model_config = ConfigDict(json_schema_extra={
-            "example": {
-                "sheet_ids": ["507f1f77bcf86cd799439011"],
-            }
-        })
+    sheet_ids: List[uuid.UUID]
 
 
-class BoxWildcardList(Document):
-    """Model for storing commonly reused box designs."""
+class BoxWildcardList(BaseModel):
+    """Cajas que se reutilizan seguido para combinar."""
 
-    box_symbols: List[str]  # List of selected Box IDs
-
-    class Settings:
-        """Settings for the BoxWildcardList model."""
-
-        name = "box_wildcards"
-
-    model_config = ConfigDict(json_schema_extra={
-            "example": {
-                "box_symbols": ["DEGASA 04"],
-            }
-        })
+    box_symbols: List[str]

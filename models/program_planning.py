@@ -1,11 +1,12 @@
-"""Modelos del programa semanal de la corrugadora y sus corridas."""
+"""Esquemas del programa semanal de la corrugadora y sus corridas."""
 
-from datetime import date, datetime
+import uuid
+from datetime import date
 from typing import List, Literal, Optional
 
-import pymongo
-from beanie import Document, PydanticObjectId
 from pydantic import BaseModel, Field
+
+from models.common import Identified, LocalDateTime, Schema
 
 ProgramStatus = Literal["BORRADOR", "PUBLICADO"]
 RunStatus = Literal["PROGRAMADA", "PRODUCIDA"]
@@ -22,7 +23,7 @@ class SheetSnapshot(BaseModel):
     ect: List[int] = Field(default_factory=list)
 
 
-class ProcessedBox(BaseModel):
+class ProcessedBox(Schema):
     """Una caja dentro de una corrida."""
 
     order_number: str
@@ -53,10 +54,10 @@ class ProgramSummary(BaseModel):
     late_orders: List[str] = Field(default_factory=list)
 
 
-class ProductionRun(Document):
-    """Una corrida programada en la corrugadora."""
+class ProductionRun(Identified):
+    """Un segmento de corrida programado en la corrugadora."""
 
-    program_id: PydanticObjectId
+    program_id: uuid.UUID
     # Identifica la corrida lógica: si se parte en varios días, todos los
     # segmentos comparten el mismo run_key.
     run_key: str
@@ -69,20 +70,30 @@ class ProductionRun(Document):
     linear_meters: float
     speed: float
     scheduled_date: date
-    start_time: datetime
-    end_time: datetime
+    start_time: LocalDateTime
+    end_time: LocalDateTime
     segment_index: int = 1
     segment_count: int = 1
     roll_change: bool = False
     status: RunStatus = "PROGRAMADA"
-    produced_at: Optional[datetime] = None
+    produced_at: Optional[LocalDateTime] = None
 
-    class Settings:
-        name = "production_runs"
-        indexes = [
-            [("program_id", pymongo.ASCENDING), ("sequence", pymongo.ASCENDING)],
-            [("processed_boxes.arapack_lot", pymongo.ASCENDING), ("status", pymongo.ASCENDING)],
-        ]
+    @classmethod
+    def from_row(cls, row) -> "ProductionRun":
+        return cls(
+            id=row.id, program_id=row.program_id, run_key=row.run_key, sequence=row.sequence,
+            processed_boxes=[ProcessedBox.model_validate(item) for item in row.items],
+            sheet=SheetSnapshot(
+                id=str(row.sheet_id) if row.sheet_id else "", roll_width=row.sheet_roll_width,
+                p1=row.sheet_p1, p2=row.sheet_p2, p3=row.sheet_p3, ect=list(row.sheet_ect),
+            ),
+            authorized_refile=row.authorized_refile, refile=row.refile,
+            treatment=row.treatment, linear_meters=row.linear_meters, speed=row.speed,
+            scheduled_date=row.scheduled_date, start_time=row.start_time,
+            end_time=row.end_time, segment_index=row.segment_index,
+            segment_count=row.segment_count, roll_change=row.roll_change, status=row.status,
+            produced_at=row.produced_at,
+        )
 
 
 class ScheduledElsewhere(BaseModel):
@@ -94,29 +105,6 @@ class ScheduledElsewhere(BaseModel):
     orders: int
 
 
-class ProgramPlanning(Document):
-    """Programa de una semana (año ISO + número de semana ISO)."""
-
-    year: int
-    week: int
-    status: ProgramStatus = "BORRADOR"
-    generated_at: Optional[datetime] = None
-    published_at: Optional[datetime] = None
-    # Se marca cuando cambia un pedido incluido y conviene regenerar el programa.
-    stale: bool = False
-    unassigned: List[UnassignedOrder] = Field(default_factory=list)
-    elsewhere: List[ScheduledElsewhere] = Field(default_factory=list)
-    summary: ProgramSummary = Field(default_factory=ProgramSummary)
-
-    class Settings:
-        name = "program_planning"
-        indexes = [
-            pymongo.IndexModel(
-                [("year", pymongo.ASCENDING), ("week", pymongo.ASCENDING)], unique=True
-            )
-        ]
-
-
 class ProgramView(BaseModel):
     """Respuesta de la API: el programa con sus corridas."""
 
@@ -124,8 +112,8 @@ class ProgramView(BaseModel):
     year: int
     week: int
     status: ProgramStatus = "BORRADOR"
-    generated_at: Optional[datetime] = None
-    published_at: Optional[datetime] = None
+    generated_at: Optional[LocalDateTime] = None
+    published_at: Optional[LocalDateTime] = None
     stale: bool = False
     unassigned: List[UnassignedOrder] = Field(default_factory=list)
     elsewhere: List[ScheduledElsewhere] = Field(default_factory=list)
@@ -141,8 +129,8 @@ class OrderRun(BaseModel):
     program_status: ProgramStatus
     run_number: int
     scheduled_date: date
-    start_time: datetime
-    end_time: datetime
+    start_time: LocalDateTime
+    end_time: LocalDateTime
     segment_index: int
     segment_count: int
     status: RunStatus
