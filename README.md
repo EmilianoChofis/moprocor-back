@@ -48,7 +48,6 @@ necesitan PostgreSQL arriba.
   `2026-12-14T08:30:00-06:00`. Dinero en `numeric` (sin errores de redondeo).
 - Los PDF de las cajas se guardan en la base (entran en los respaldos).
 - Bitácora de cambios en `audit_log`; los administradores la consultan en `GET /v1/audit`.
-- `scripts/migrate_from_mongo.py`: migración única desde la versión anterior en MongoDB.
 
 ## API (v1)
 
