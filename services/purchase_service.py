@@ -90,7 +90,11 @@ class PurchaseService:
         yy = f"{(now or timez.now()).year % 100:02d}"
         this_year = [lot for lot in lots if str(lot).startswith(yy) and len(str(lot)) >= 4]
         if this_year:
-            return str(max(this_year) + 1)
+            # Al pasar de 26999 la serie sigue en 27000: se salta lo que ya esté ocupado.
+            candidate, taken = max(this_year) + 1, set(lots)
+            while candidate in taken:
+                candidate += 1
+            return str(candidate)
         width = max(len(str(lot)) for lot in lots)
         if width >= 4 and all(len(str(lot)) == width for lot in lots):
             return f"{yy}{1:0{width - 2}d}"

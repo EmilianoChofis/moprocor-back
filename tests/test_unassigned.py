@@ -3,6 +3,7 @@
 import pytest
 
 from tests.test_api import create_box, create_purchase, create_sheet, next_week, week_url
+from utils import timez
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,3 +57,12 @@ async def test_short_production_and_bigger_order_count_only_the_difference(api):
     await api.patch(f"/v1/runs/{run['id']}", json={"status": "PRODUCIDA", "production": {
         "items": [{"arapack_lot": "LA", "good_quantity": 1900}]}})
     assert (await unassigned(api))["LA"][0] == 600
+
+
+async def test_suggested_lot_skips_taken_ones_when_the_year_series_overflows(api):
+    await create_box(api, symbol="A", width="31.5")
+    yy = timez.now().year % 100
+    await create_purchase(api, f"{yy}999", symbol="A")
+    for expected in (f"{yy + 1}000", f"{yy + 1}001"):
+        assert (await api.get("/v1/orders/defaults")).json()["next_lot"] == expected
+        await create_purchase(api, expected, symbol="A")
