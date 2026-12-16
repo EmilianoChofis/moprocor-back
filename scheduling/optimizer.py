@@ -128,6 +128,7 @@ class PlannedItem:
     part: int
     remaining: int  # piezas del pedido que quedan pendientes después de esta corrida
     length: float  # cm, para repartir cantidades si la corrida se parte en días
+    surplus: int = 0  # piezas que salen de más por alargar la corrida hasta terminar el otro pedido
 
 
 @dataclass
@@ -259,6 +260,7 @@ def _score(option: _Option, first: Demand, last_sheet_id: Optional[str]):
 def _build_run(option: _Option, first: Demand) -> PlannedRun:
     sheet = option.sheet
     meters_first = first.meters_needed(option.first_out)
+    surplus: dict[int, int] = {}
 
     if option.second is None:
         meters = meters_first
@@ -277,6 +279,9 @@ def _build_run(option: _Option, first: Demand) -> PlannedRun:
         ):
             if needed <= meters:
                 produced[id(demand)] = demand.pending
+                # La máquina no para una sola salida: siguen saliendo piezas de este pedido.
+                extra = math.floor((meters - needed) * 100 * out / demand.box.length + 1e-6)
+                surplus[id(demand)] = extra
             else:
                 pieces = math.floor(meters * 100 * out / demand.box.length)
                 produced[id(demand)] = min(demand.pending, pieces)
@@ -298,6 +303,7 @@ def _build_run(option: _Option, first: Demand) -> PlannedRun:
                 part=demand.next_part,
                 remaining=demand.pending - quantity,
                 length=demand.box.length,
+                surplus=surplus.get(id(demand), 0),
             )
         )
 

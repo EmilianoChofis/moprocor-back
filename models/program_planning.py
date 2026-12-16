@@ -34,6 +34,7 @@ class ProcessedBox(Schema):
     hierarchy: Literal["priority", "complement"]
     part: int
     remaining: int
+    surplus: int = 0  # piezas que salen de más según el plan
     good_quantity: Optional[int] = None  # piezas buenas reales
     scrap_quantity: Optional[int] = None  # merma real
 
@@ -76,7 +77,7 @@ class ProductionTotals(BaseModel):
 
 
 class UnassignedOrder(BaseModel):
-    """Pedido que el optimizador no pudo programar."""
+    """Pedido con piezas pendientes que no están en ninguna corrida."""
 
     arapack_lot: str
     symbol: str

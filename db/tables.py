@@ -414,6 +414,8 @@ class RunItemRow(Base):
     hierarchy: Mapped[str] = mapped_column(String(10))
     part: Mapped[int] = mapped_column(Integer)
     remaining: Mapped[int] = mapped_column(Integer)
+    # Piezas que saldrán de más porque la corrida se alarga para terminar el otro pedido.
+    surplus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Piezas buenas que se sumaron al pedido y merma. NULL mientras no se produce;
     # merma NULL en una corrida producida = no se capturó.
     good_quantity: Mapped[Optional[int]] = mapped_column(Integer)

@@ -200,3 +200,16 @@ def test_short_tails_are_absorbed_into_the_combination():
     runs = optimize([a, b], [SHEET_133]).runs
     assert len(runs) == 1
     assert {i.arapack_lot: i.quantity for i in runs[0].items} == {"A1": 1000, "B1": 300}
+    # Con 333.3 m de 1 salida salen 333 piezas de B: 33 más de las pedidas.
+    assert {i.arapack_lot: i.surplus for i in runs[0].items} == {"A1": 0, "B1": 33}
+
+
+def test_surplus_is_reported_once_when_the_run_is_split():
+    a = demand("A1", box("A", 40), 1000, due_days=1)
+    b = demand("B1", box("B", 9), 300, due_days=2)
+    runs = optimize([a, b], [SHEET_133]).runs
+    # Faltan 2 minutos para terminar el turno: la corrida sigue al día siguiente.
+    segments = build_timeline(runs, datetime(2026, 1, 5, 21, 58)).segments
+    assert len(segments) == 2
+    assert [i.surplus for s in segments for i in s.items if i.arapack_lot == "B1"] == [0, 33]
+    assert sum(i.quantity for s in segments for i in s.items if i.arapack_lot == "B1") == 300

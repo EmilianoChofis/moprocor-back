@@ -117,6 +117,7 @@ def _segment_to_row(
                 hierarchy=item.hierarchy,
                 part=item.part,
                 remaining=item.remaining,
+                surplus=item.surplus,
             )
             for position, item in enumerate(segment.items, start=1)
         ],
@@ -168,6 +169,8 @@ def _rows_to_planned(runs: List[RunRow]) -> List[tuple[str, PlannedRun]]:
                     i.remaining for i in segments[-1].items if i.arapack_lot == item.arapack_lot
                 ),
                 length=0,
+                surplus=sum(i.surplus for s in segments for i in s.items
+                            if i.arapack_lot == item.arapack_lot),
             )
             for item in first.items
         ]
@@ -256,12 +259,68 @@ class ProgramPlanningService:
             generated_at=program.generated_at,
             published_at=program.published_at,
             stale=program.stale,
-            unassigned=program.unassigned or [],
+            unassigned=await ProgramPlanningService._unassigned_now(db, program, runs),
             elsewhere=program.elsewhere or [],
             summary=program.summary or {},
             production=_production_totals(runs),
             production_runs=[ProductionRun.from_row(r) for r in runs],
         )
+
+    @staticmethod
+    async def _unassigned_now(
+        db: AsyncSession, program: ProgramRow, runs: List[RunRow]
+    ) -> List[UnassignedOrder]:
+        """Pedidos con piezas pendientes que hoy no están en ninguna corrida.
+
+        Se calcula al consultar, no al generar: así aparecen enseguida los pedidos nuevos
+        y las piezas de corridas quitadas, y desaparecen los que ya se programaron en otra
+        semana. Al generar solo se guarda el motivo. Una semana que ya pasó se muestra
+        como quedó.
+        """
+        stored = [UnassignedOrder(**u) for u in program.unassigned or []]
+        now = timez.now()
+        _, week_end = week_bounds(program.year, program.week)
+        if program.generated_at is None or week_end <= timez.naive_local(now):
+            return stored
+
+        scheduled: Dict[str, int] = defaultdict(int)
+        for run in runs:
+            if run.status == "PROGRAMADA":
+                for item in run.items:
+                    scheduled[item.arapack_lot] += item.quantity
+        for lot, _, quantity in await ProgramPlanningService._scheduled_elsewhere(
+            db, [program.id], now
+        ):
+            scheduled[lot] += quantity
+
+        reasons = {u.arapack_lot: u.reason for u in stored}
+        result = []
+        for purchase in await PurchaseRepository.get_pending_production(db):
+            lot = purchase.arapack_lot
+            pending = purchase.quantity - purchase.produced_quantity - scheduled[lot]
+            if pending <= 0:
+                continue
+            if lot in reasons:
+                reason = reasons[lot]
+            elif purchase.created_at > program.generated_at:
+                reason = "Pedido nuevo: se capturó después de generar el programa"
+            else:
+                reason = "Cambió el pedido o su producción después de generar el programa"
+            result.append(UnassignedOrder(arapack_lot=lot, symbol=purchase.symbol,
+                                          pending=pending, reason=reason))
+        return result
+
+    @staticmethod
+    def _add_reason(program: ProgramRow, items: Iterable, reason: str) -> None:
+        """Guarda por qué unas piezas se quedaron sin corrida (las piezas se cuentan al consultar)."""
+        entries = {u["arapack_lot"]: u for u in program.unassigned or []}
+        for item in items:
+            entries[item.arapack_lot] = UnassignedOrder(
+                arapack_lot=item.arapack_lot, symbol=item.symbol, pending=item.quantity,
+                reason=reason,
+            ).model_dump()
+        # Lista nueva: SQLAlchemy no detecta cambios dentro de un JSONB.
+        program.unassigned = list(entries.values())
 
     @staticmethod
     async def get_program(db: AsyncSession, year: int, week: int) -> ProgramView:
@@ -604,7 +663,7 @@ class ProgramPlanningService:
             for offset, segment in enumerate(timeline.segments)
         ]
 
-        overflow = {item.arapack_lot for _, items, _ in timeline.overflow for item in items}
+        overflow = [item for _, items, _ in timeline.overflow for item in items if item.quantity > 0]
         await db.execute(
             delete(RunRow)
             .where(RunRow.program_id == program.id, RunRow.status == "PROGRAMADA")
@@ -615,6 +674,7 @@ class ProgramPlanningService:
             await db.flush()
         if overflow:
             program.stale = True
+            ProgramPlanningService._add_reason(program, overflow, "No cupo en la semana")
         program.summary = (await ProgramPlanningService._summary(db, produced + rows)).model_dump()
         await db.flush()
 
@@ -652,6 +712,9 @@ class ProgramPlanningService:
         if any(s.status == "PRODUCIDA" for s in segments):
             raise HTTPException(status_code=409, detail="No se puede quitar una corrida ya producida")
         lots = sorted({i.arapack_lot for s in segments for i in s.items})
+        ProgramPlanningService._add_reason(
+            program, [i for s in segments for i in s.items], "Se quitó su corrida del programa"
+        )
         await db.execute(
             delete(RunRow)
             .where(RunRow.program_id == program.id, RunRow.run_key == run_key)

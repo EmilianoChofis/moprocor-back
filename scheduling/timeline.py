@@ -73,7 +73,10 @@ def _split_items(
     """Reparte las piezas de una corrida proporcionalmente a los metros de un segmento."""
     result = []
     for item in items:
+        surplus = 0
         if last:
+            # Lo que sale de más sale al final, cuando el pedido ya se completó.
+            surplus = item.surplus
             quantity = item.quantity - already.get(item.arapack_lot, 0)
         else:
             quantity = math.floor(item.quantity * fraction_meters / total_meters)
@@ -90,6 +93,7 @@ def _split_items(
                 part=item.part,
                 remaining=remaining,
                 length=item.length,
+                surplus=surplus,
             )
         )
     return result
