@@ -205,8 +205,23 @@ def _sheet_key(run: RunRow) -> Optional[str]:
 
 
 def _finished_at(run: RunRow) -> datetime:
-    """Cuándo terminó una corrida producida: la hora real si se capturó, si no la del plan."""
-    return run.actual_end or run.end_time
+    """Cuándo terminó una corrida producida.
+
+    La hora real si se capturó. Si no, la del plan; pero si se registró antes de esa hora
+    (se adelantó), no pudo terminar después de registrarse.
+    """
+    if run.actual_end:
+        return run.actual_end
+    return min(run.end_time, run.produced_at) if run.produced_at else run.end_time
+
+
+def _number_produced(produced: List[RunRow]) -> None:
+    """Lo producido va primero en el programa, en el orden en que terminó (1, 2, 3…).
+
+    Sin esto, una corrida adelantada conserva su número y choca con los de las pendientes.
+    """
+    for sequence, run in enumerate(sorted(produced, key=lambda r: (_finished_at(r), r.sequence)), 1):
+        run.sequence = sequence
 
 
 def _production_totals(runs: List[RunRow]) -> ProductionTotals:
@@ -405,6 +420,7 @@ class ProgramPlanningService:
 
         existing = await ProgramPlanningService._runs(db, program.id)
         produced = [r for r in existing if r.status == "PRODUCIDA"]
+        _number_produced(produced)
         await db.execute(
             delete(RunRow)
             .where(RunRow.program_id == program.id, RunRow.status == "PROGRAMADA")
@@ -631,6 +647,7 @@ class ProgramPlanningService:
         now_local = timez.naive_local(now or timez.now())
         runs = await ProgramPlanningService._runs(db, program.id)
         produced = [r for r in runs if r.status == "PRODUCIDA"]
+        _number_produced(produced)
         pending = [r for r in runs if r.status == "PROGRAMADA"]
         planned = _rows_to_planned(pending)
 

@@ -113,3 +113,25 @@ async def test_invalid_reports_change_nothing(api, viewer):
         assert (await api.patch(url, json=body)).status_code == 422, body
     assert (await viewer.patch(url, json=report(10))).status_code == 403
     assert (await order(api))["produced_quantity"] == 0
+
+
+async def test_run_produced_early_leaves_no_gap_in_the_schedule(api):
+    await create_sheet(api)
+    for i, symbol in enumerate("ABC"):
+        await create_box(api, symbol=symbol, width="31.5", liner=symbol)  # no se combinan
+        await create_purchase(api, f"L{symbol}", symbol=symbol, quantity=40000, due_days=8 + i)
+    program = (await api.post(f"{week_url(next_week())}/generate")).json()
+    runs = program["production_runs"]
+    shift_start = runs[0]["start_time"]
+    assert len(runs) == 3
+
+    # La última se adelanta y se registra hoy, sin capturar la hora de término.
+    early = runs[2]
+    await api.patch(f"/v1/runs/{early['id']}", json={"status": "PRODUCIDA"})
+    after = (await api.put(f"/v1/programs/{program['id']}/order", json={
+        "run_keys": [runs[1]["run_key"], runs[0]["run_key"]]})).json()["production_runs"]
+    assert [r["run_key"] for r in after] == [early["run_key"], runs[1]["run_key"], runs[0]["run_key"]]
+    assert [r["sequence"] for r in after] == [1, 2, 3]
+    # Las pendientes arrancan con el turno, no después de la hora planeada de la adelantada.
+    assert after[1]["start_time"] == shift_start
+    assert after[2]["start_time"] == after[1]["end_time"]
