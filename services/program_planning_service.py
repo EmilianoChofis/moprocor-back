@@ -7,7 +7,8 @@ Flujo:
 2. El planeador puede reordenar o quitar corridas; los horarios se recalculan.
 3. ``publish`` deja el programa listo para piso. Un programa publicado solo se
    regenera si se pide explícitamente (``force``).
-4. Al marcar una corrida como producida se actualiza la producción del pedido.
+4. Al marcar una corrida como producida se captura lo que realmente salió; al pedido
+   se le suman las piezas buenas.
 
 Concurrencia: todo lo que cambia programas o cantidades producidas toma el
 mismo lock de PostgreSQL (``pg_advisory_xact_lock``) dentro de la transacción de
@@ -33,7 +34,9 @@ from config.settings import settings
 from db.tables import BoxRow, ProgramRow, PurchaseRow, RunItemRow, RunRow, SheetRow, UserRow
 from models.program_planning import (
     OrderRun,
+    ProductionReport,
     ProductionRun,
+    ProductionTotals,
     ProgramSummary,
     ProgramView,
     ScheduledElsewhere,
@@ -198,6 +201,27 @@ def _sheet_key(run: RunRow) -> Optional[str]:
     return str(run.sheet_id) if run.sheet_id else None
 
 
+def _finished_at(run: RunRow) -> datetime:
+    """Cuándo terminó una corrida producida: la hora real si se capturó, si no la del plan."""
+    return run.actual_end or run.end_time
+
+
+def _production_totals(runs: List[RunRow]) -> ProductionTotals:
+    produced = [r for r in runs if r.status == "PRODUCIDA"]
+    items = [i for r in produced for i in r.items if i.good_quantity is not None]
+    weighed = [i for i in items if i.scrap_quantity is not None]
+    scrap = sum(i.scrap_quantity for i in weighed)
+    total = scrap + sum(i.good_quantity for i in weighed)
+    measured = [r for r in produced if r.actual_meters is not None]
+    return ProductionTotals(
+        planned_pieces=sum(i.quantity for i in items),
+        good_pieces=sum(i.good_quantity for i in items),
+        scrap_pct=round(scrap / total * 100, 2) if total else None,
+        planned_meters=round(sum(r.linear_meters for r in measured), 1),
+        actual_meters=round(sum(r.actual_meters for r in measured), 1) if measured else None,
+    )
+
+
 class ProgramPlanningService:
     # ------------------------------------------------------------ consultas
 
@@ -223,6 +247,7 @@ class ProgramPlanningService:
 
     @staticmethod
     async def _view(db: AsyncSession, program: ProgramRow) -> ProgramView:
+        runs = await ProgramPlanningService._runs(db, program.id)
         return ProgramView(
             id=str(program.id),
             year=program.year,
@@ -234,9 +259,8 @@ class ProgramPlanningService:
             unassigned=program.unassigned or [],
             elsewhere=program.elsewhere or [],
             summary=program.summary or {},
-            production_runs=[
-                ProductionRun.from_row(r) for r in await ProgramPlanningService._runs(db, program.id)
-            ],
+            production=_production_totals(runs),
+            production_runs=[ProductionRun.from_row(r) for r in runs],
         )
 
     @staticmethod
@@ -254,7 +278,8 @@ class ProgramPlanningService:
         El número de corrida es su posición en el programa de su semana, igual que en la pantalla.
         """
         rows = (await db.execute(
-            select(RunRow, ProgramRow, func.sum(RunItemRow.quantity))
+            select(RunRow, ProgramRow, func.sum(RunItemRow.quantity),
+                   func.sum(RunItemRow.good_quantity))
             .join(RunItemRow, RunItemRow.run_id == RunRow.id)
             .join(ProgramRow, ProgramRow.id == RunRow.program_id)
             .where(RunItemRow.arapack_lot == arapack_lot)
@@ -265,7 +290,7 @@ class ProgramPlanningService:
             return []
 
         # Número de corrida: orden de la primera aparición de cada run_key en su programa.
-        program_ids = list({program.id for _, program, _ in rows})
+        program_ids = list({program.id for _, program, _, _ in rows})
         firsts = (await db.execute(
             select(RunRow.program_id, RunRow.run_key, func.min(RunRow.sequence).label("first"))
             .where(RunRow.program_id.in_(program_ids))
@@ -289,8 +314,9 @@ class ProgramPlanningService:
                 segment_count=run.segment_count,
                 status=run.status,
                 quantity=quantity,
+                good_quantity=good,
             )
-            for run, program, quantity in rows
+            for run, program, quantity, good in rows
         ]
 
     # ----------------------------------------------------------- generación
@@ -337,8 +363,8 @@ class ProgramPlanningService:
         start = max(week_start, now_local)
         previous_sheet = None
         if produced:
-            last = max(produced, key=lambda r: r.end_time)
-            start = max(start, timez.naive_local(last.end_time))
+            last = max(produced, key=_finished_at)
+            start = max(start, timez.naive_local(_finished_at(last)))
             previous_sheet = _sheet_key(last)
         timeline = build_timeline(result.runs, start, limit=week_end,
                                   previous_sheet_id=previous_sheet)
@@ -558,8 +584,8 @@ class ProgramPlanningService:
         if produced:
             # Se encadena desde la última corrida producida; el cambio de rollo
             # (si aplica) lo agrega el calendario.
-            last = max(produced, key=lambda r: r.end_time)
-            start = max(week_start, timez.naive_local(last.end_time))
+            last = max(produced, key=_finished_at)
+            start = max(week_start, timez.naive_local(_finished_at(last)))
             previous_sheet = _sheet_key(last)
         else:
             first = min((r.start_time for r in pending), default=None)
@@ -654,9 +680,14 @@ class ProgramPlanningService:
 
     @staticmethod
     async def set_run_status(
-        db: AsyncSession, user: UserRow, run_id: uuid.UUID, status: str
+        db: AsyncSession, user: UserRow, run_id: uuid.UUID, status: str,
+        report: Optional[ProductionReport] = None,
     ) -> ProductionRun:
-        """Marca un segmento como producido (o lo revierte) y actualiza los pedidos."""
+        """Marca un segmento como producido (o lo revierte) y actualiza los pedidos.
+
+        A cada pedido se le suman sus piezas buenas. Sin ``report`` se toma la cantidad
+        del plan. Con ``report`` en una corrida ya producida, se corrige la captura.
+        """
         await _lock(db)
         run = await db.scalar(
             select(RunRow).where(RunRow.id == run_id).with_for_update()
@@ -664,14 +695,40 @@ class ProgramPlanningService:
         )
         if not run:
             raise HTTPException(status_code=404, detail="Corrida no encontrada")
-        if run.status == status:
+        if run.status == status and report is None:
             return ProductionRun.from_row(run)
 
-        sign = 1 if status == "PRODUCIDA" else -1
+        now = timez.now()
+        captured = {i.arapack_lot: i for i in report.items} if report else {}
+        if report:
+            if len(captured) != len(report.items) or set(captured) != {
+                i.arapack_lot for i in run.items
+            }:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Captura las piezas de todos los pedidos de la corrida, una vez cada uno",
+                )
+            # Unos minutos de margen por si el reloj del celular va adelantado.
+            limit = now + timedelta(minutes=5)
+            if any(t and t > limit for t in (report.actual_start, report.actual_end)):
+                raise HTTPException(status_code=422,
+                                    detail="La hora de producción no puede ser futura")
+
+        correcting = run.status == "PRODUCIDA" and status == "PRODUCIDA"
         for item in run.items:
+            before = 0
+            if run.status == "PRODUCIDA":
+                before = item.quantity if item.good_quantity is None else item.good_quantity
+            if status == "PRODUCIDA":
+                data = captured.get(item.arapack_lot)
+                item.good_quantity = data.good_quantity if data else item.quantity
+                item.scrap_quantity = data.scrap_quantity if data else None
+            else:
+                item.good_quantity = item.scrap_quantity = None
             # Suma atómica en la base de datos: no se pierde ninguna cantidad aunque
             # dos personas marquen corridas al mismo tiempo.
-            produced = func.greatest(0, PurchaseRow.produced_quantity + sign * item.quantity)
+            delta = (item.good_quantity or 0) - before
+            produced = func.greatest(0, PurchaseRow.produced_quantity + delta)
             await db.execute(
                 update(PurchaseRow)
                 .where(PurchaseRow.arapack_lot == item.arapack_lot)
@@ -687,15 +744,32 @@ class ProgramPlanningService:
             )
 
         run.status = status
-        run.produced_at = timez.now() if status == "PRODUCIDA" else None
+        if not correcting:
+            run.produced_at = now if status == "PRODUCIDA" else None
+        run.actual_meters = report.actual_meters if report else None
+        run.actual_start = report.actual_start if report else None
+        run.actual_end = report.actual_end if report else None
+        run.production_notes = report.notes.strip() if report else ""
         await db.flush()
-        audit.record(db, user, "producida" if sign > 0 else "deshacer_producida", "corrida",
-                     run.id, run_key=run.run_key,
-                     lots={i.arapack_lot: i.quantity for i in run.items})
+        action = ("corregir_produccion" if correcting
+                  else "producida" if status == "PRODUCIDA" else "deshacer_producida")
+        audit.record(db, user, action, "corrida", run.id, run_key=run.run_key,
+                     lots={i.arapack_lot: {"plan": i.quantity, "buenas": i.good_quantity,
+                                           "merma": i.scrap_quantity} for i in run.items})
         # Se vuelven a leer los pedidos para devolver la corrida con datos al día.
         refreshed = await db.scalar(
             select(RunRow).where(RunRow.id == run.id).execution_options(populate_existing=True)
         )
+        if status == "PRODUCIDA" and any(
+            # Faltaron piezas, o sobraron y el pedido tiene más partes programadas.
+            (i.good_quantity < i.quantity and i.purchase.production_status != "PRODUCIDO")
+            or (i.good_quantity > i.quantity and i.remaining > 0)
+            for i in refreshed.items
+        ):
+            await db.execute(
+                update(ProgramRow).where(ProgramRow.id == run.program_id).values(stale=True)
+                .execution_options(synchronize_session=False)
+            )
         return ProductionRun.from_row(refreshed)
 
     @staticmethod

@@ -4,7 +4,7 @@ import uuid
 from datetime import date
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from models.common import Identified, LocalDateTime, Schema
 
@@ -34,6 +34,45 @@ class ProcessedBox(Schema):
     hierarchy: Literal["priority", "complement"]
     part: int
     remaining: int
+    good_quantity: Optional[int] = None  # piezas buenas reales
+    scrap_quantity: Optional[int] = None  # merma real
+
+
+class ProducedItem(BaseModel):
+    """Lo que realmente salió de un pedido en una corrida."""
+
+    arapack_lot: str
+    good_quantity: int = Field(ge=0, le=10_000_000)
+    scrap_quantity: Optional[int] = Field(default=None, ge=0, le=10_000_000)
+
+
+class ProductionReport(BaseModel):
+    """Captura de producción real de un segmento de corrida."""
+
+    items: List[ProducedItem] = Field(min_length=1, max_length=2)
+    actual_meters: Optional[float] = Field(default=None, gt=0, le=1_000_000)
+    actual_start: Optional[LocalDateTime] = None
+    actual_end: Optional[LocalDateTime] = None
+    notes: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _times_in_order(self) -> "ProductionReport":
+        if self.actual_start and self.actual_end and self.actual_end <= self.actual_start:
+            raise ValueError("La hora de término debe ser posterior a la de inicio")
+        return self
+
+
+class ProductionTotals(BaseModel):
+    """Plan contra realidad de las corridas producidas de la semana.
+
+    Cada comparación usa solo las corridas donde se capturó ese dato.
+    """
+
+    planned_pieces: int = 0
+    good_pieces: int = 0
+    scrap_pct: Optional[float] = None  # merma / (buenas + merma)
+    planned_meters: float = 0
+    actual_meters: Optional[float] = None
 
 
 class UnassignedOrder(BaseModel):
@@ -77,6 +116,10 @@ class ProductionRun(Identified):
     roll_change: bool = False
     status: RunStatus = "PROGRAMADA"
     produced_at: Optional[LocalDateTime] = None
+    actual_meters: Optional[float] = None
+    actual_start: Optional[LocalDateTime] = None
+    actual_end: Optional[LocalDateTime] = None
+    production_notes: str = ""
 
     @classmethod
     def from_row(cls, row) -> "ProductionRun":
@@ -92,7 +135,9 @@ class ProductionRun(Identified):
             scheduled_date=row.scheduled_date, start_time=row.start_time,
             end_time=row.end_time, segment_index=row.segment_index,
             segment_count=row.segment_count, roll_change=row.roll_change, status=row.status,
-            produced_at=row.produced_at,
+            produced_at=row.produced_at, actual_meters=row.actual_meters,
+            actual_start=row.actual_start, actual_end=row.actual_end,
+            production_notes=row.production_notes or "",
         )
 
 
@@ -118,6 +163,7 @@ class ProgramView(BaseModel):
     unassigned: List[UnassignedOrder] = Field(default_factory=list)
     elsewhere: List[ScheduledElsewhere] = Field(default_factory=list)
     summary: ProgramSummary = Field(default_factory=ProgramSummary)
+    production: ProductionTotals = Field(default_factory=ProductionTotals)
     production_runs: List[ProductionRun] = Field(default_factory=list)
 
 
@@ -135,3 +181,4 @@ class OrderRun(BaseModel):
     segment_count: int
     status: RunStatus
     quantity: int
+    good_quantity: Optional[int] = None

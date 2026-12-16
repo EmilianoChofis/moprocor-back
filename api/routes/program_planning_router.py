@@ -1,14 +1,14 @@
 """Rutas del programa semanal de la corrugadora: /v1/programs y /v1/runs."""
 
 import uuid
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from api.deps import Editor
 from config.database import Session
-from models.program_planning import ProductionRun, ProgramView, RunStatus
+from models.program_planning import ProductionReport, ProductionRun, ProgramView, RunStatus
 from services.program_planning_service import ProgramPlanningService
 
 programs = APIRouter()
@@ -24,6 +24,14 @@ class ReorderRequest(BaseModel):
 
 class RunUpdate(BaseModel):
     status: RunStatus
+    # Sin ``production``, se toma que salieron exactamente las piezas del plan.
+    production: Optional[ProductionReport] = None
+
+    @model_validator(mode="after")
+    def _only_when_produced(self) -> "RunUpdate":
+        if self.production and self.status != "PRODUCIDA":
+            raise ValueError("La producción real solo se captura en corridas producidas")
+        return self
 
 
 @programs.get("/{year}/{week}", response_model=ProgramView)
@@ -57,5 +65,10 @@ async def delete_run(db: Session, user: Editor, program_id: uuid.UUID, run_key: 
 
 @runs.patch("/{run_id}", response_model=ProductionRun)
 async def update_run(db: Session, user: Editor, run_id: uuid.UUID, data: RunUpdate):
-    """Marca un segmento de corrida como producido (o lo revierte) y actualiza las órdenes."""
-    return await ProgramPlanningService.set_run_status(db, user, run_id, data.status)
+    """Marca un segmento como producido (o lo revierte) y suma las piezas buenas a las órdenes.
+
+    Volver a mandar ``production`` en una corrida ya producida corrige la captura.
+    """
+    return await ProgramPlanningService.set_run_status(
+        db, user, run_id, data.status, data.production
+    )

@@ -63,7 +63,7 @@ las órdenes se identifican por su lote. Las listas devuelven
 | Cajas | `GET/POST /v1/boxes` (alta multipart), `GET/PUT /v1/boxes/{id}`, `PATCH /v1/boxes/{id}/status`, `GET /v1/boxes/{id}/pdf`, `GET /v1/boxes/counts`, `/symbols`, `/lookup?symbol=`, `/compatibility?symbol=` |
 | Láminas | `GET/POST /v1/sheets`, `GET/PATCH /v1/sheets/{id}` (parcial; `{"status": false}` desactiva), `GET /v1/sheets/{id}/summary`, `/counts`, `/fit-counts`, `/preview-fits` |
 | Órdenes | `GET/POST /v1/orders?view=`, `GET/PATCH /v1/orders/{lote}` (fecha y/o cantidad), `PATCH /v1/orders/{lote}/status`, `POST /v1/orders/{lote}/shipments`, `POST /v1/orders/{lote}/shipments/{n}/complete`, `GET /v1/orders/{lote}/runs`, `/counts`, `/defaults`, `/recent`, `/backorders`, `/stats/month` |
-| Programa | `GET /v1/programs/{año}/{semana}`, `POST …/generate?force=`, `POST /v1/programs/{id}/publish`, `PUT /v1/programs/{id}/order`, `DELETE /v1/programs/{id}/runs/{run_key}`, `PATCH /v1/runs/{id}` |
+| Programa | `GET /v1/programs/{año}/{semana}`, `POST …/generate?force=`, `POST /v1/programs/{id}/publish`, `PUT /v1/programs/{id}/order`, `DELETE /v1/programs/{id}/runs/{run_key}`, `PATCH /v1/runs/{id}` (estado y, en `production`, piezas buenas, merma, metros y horas reales) |
 | Selecciones | `GET/PUT /v1/selections/sheets`, `GET/PUT /v1/selections/wildcards` |
 
 ## Estructura

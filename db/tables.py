@@ -335,6 +335,11 @@ class RunRow(Base):
     __tablename__ = "production_runs"
     __table_args__ = (
         CheckConstraint(_in("status", RUN_STATUSES), name="status_valid"),
+        CheckConstraint("actual_meters IS NULL OR actual_meters > 0", name="actual_meters_positive"),
+        CheckConstraint(
+            "actual_start IS NULL OR actual_end IS NULL OR actual_end > actual_start",
+            name="actual_times_valid",
+        ),
         Index("ix_runs_program_sequence", "program_id", "sequence"),
         Index("ix_runs_status_start", "status", "start_time"),
         Index("ix_runs_sheet_date", "sheet_id", "scheduled_date"),
@@ -367,6 +372,11 @@ class RunRow(Base):
     roll_change: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(10), default="PROGRAMADA")
     produced_at: Mapped[Optional[datetime]]
+    # Producción real, capturada en piso. NULL = no se capturó (no se supone que fue el plan).
+    actual_meters: Mapped[Optional[float]] = mapped_column(Float)
+    actual_start: Mapped[Optional[datetime]]
+    actual_end: Mapped[Optional[datetime]]
+    production_notes: Mapped[str] = mapped_column(String(500), default="", server_default="")
 
     items: Mapped[list[RunItemRow]] = relationship(
         order_by="RunItemRow.position",
@@ -383,6 +393,11 @@ class RunItemRow(Base):
         UniqueConstraint("run_id", "position"),
         CheckConstraint("position IN (1, 2)", name="max_two_boxes"),
         CheckConstraint("hierarchy IN ('priority', 'complement')", name="hierarchy_valid"),
+        CheckConstraint(
+            "(good_quantity IS NULL OR good_quantity >= 0)"
+            " AND (scrap_quantity IS NULL OR scrap_quantity >= 0)",
+            name="actual_quantities_valid",
+        ),
         Index("ix_run_items_lot", "arapack_lot"),
     )
 
@@ -399,6 +414,10 @@ class RunItemRow(Base):
     hierarchy: Mapped[str] = mapped_column(String(10))
     part: Mapped[int] = mapped_column(Integer)
     remaining: Mapped[int] = mapped_column(Integer)
+    # Piezas buenas que se sumaron al pedido y merma. NULL mientras no se produce;
+    # merma NULL en una corrida producida = no se capturó.
+    good_quantity: Mapped[Optional[int]] = mapped_column(Integer)
+    scrap_quantity: Mapped[Optional[int]] = mapped_column(Integer)
 
     purchase: Mapped[PurchaseRow] = relationship(lazy="selectin", viewonly=True)
 

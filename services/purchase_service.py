@@ -167,7 +167,8 @@ class PurchaseService:
         if new_delivery_date is not None:
             purchase.estimated_delivery_date = timez.to_local(new_delivery_date)
 
-        if new_quantity is not None:
+        # Si salieron piezas de más, la misma cantidad sigue siendo válida (solo cambia la fecha).
+        if new_quantity is not None and new_quantity != purchase.quantity:
             shipped = purchase.quantity - purchase.missing_quantity
             minimum = max(shipped, purchase.produced_quantity)
             if new_quantity < minimum or new_quantity <= 0:
